@@ -76,6 +76,8 @@ bool VoiceDaemon::start() {
     capture_ring_.clear();
     playback_ring_.clear();
     playback_primed_.store(false);
+    playback_empty_streak_ = 0;
+    last_play_sample_ = 0;
     capture_resampler_.reset();
     playback_resampler_.reset();
     vad_.reset();
@@ -166,6 +168,10 @@ DaemonStats VoiceDaemon::stats() const noexcept {
     s.playback_overflows = playback_ring_.overflow_count();
     s.last_rss_mb = static_cast<double>(last_rss_bytes_.load(std::memory_order_relaxed)) / (1024.0 * 1024.0);
     s.last_free_ram_mb = static_cast<double>(last_free_bytes_.load(std::memory_order_relaxed)) / (1024.0 * 1024.0);
+    s.avg_ms_per_frame = backend_ ? backend_->last_avg_ms() : 0.0;
+    s.last_mic_rms = last_mic_rms_.load(std::memory_order_relaxed);
+    s.last_ai_rms = last_ai_rms_.load(std::memory_order_relaxed);
+    s.ai_speaking = ai_speaking_.load(std::memory_order_relaxed);
     s.muted = muted_.load(std::memory_order_relaxed);
     s.backend_state = backend_state_.load(std::memory_order_relaxed);
     return s;
@@ -180,22 +186,46 @@ void VoiceDaemon::on_hw_playback(int16_t* frames, size_t frame_count) {
     if (!frames || frame_count == 0) return;
     const size_t wanted = frame_count * cfg_.hw_playback_channels;
 
-    // Jitter prebuffer (~200 ms = 1.5 Haru frames) absorbs Wi-Fi/Vulkan spikes without WinMM underrun clicks
+    // Jitter prebuffer (~180 ms) ONLY on initial start or after >=10 consecutive empty callbacks (~200 ms stall).
+    // Never reset playback_primed_ on a single tiny PC<->PS5 clock-drift dip, which caused 200 ms silent holes!
     const size_t prime_threshold =
-        (static_cast<size_t>(cfg_.hw_sample_rate) * cfg_.hw_playback_channels * 20) / 100;
+        (static_cast<size_t>(cfg_.hw_sample_rate) * cfg_.hw_playback_channels * 18) / 100;
     if (!playback_primed_.load(std::memory_order_relaxed)) {
         if (playback_ring_.available_read() < prime_threshold) {
             std::memset(frames, 0, wanted * sizeof(int16_t));
             return;
         }
         playback_primed_.store(true, std::memory_order_relaxed);
+        playback_empty_streak_ = 0;
     }
 
     const size_t got = playback_ring_.pop(frames, wanted);
-    if (got < wanted) {
-        std::memset(frames + got, 0, (wanted - got) * sizeof(int16_t));
-        playback_primed_.store(false, std::memory_order_relaxed);
+    if (got == wanted) {
+        playback_empty_streak_ = 0;
+        last_play_sample_ = frames[got - 1];
+    } else if (got > 0) {
+        // Tiny clock-drift underrun: gently fade last sample over 16 samples to avoid audible click
+        playback_empty_streak_ = 0;
+        const int16_t tail = frames[got - 1];
+        const size_t rem = wanted - got;
+        const size_t fade = std::min<size_t>(rem, 16);
+        for (size_t i = 0; i < fade; ++i) {
+            frames[got + i] = static_cast<int16_t>((static_cast<int32_t>(tail) * static_cast<int32_t>(fade - 1 - i)) /
+                                                   static_cast<int32_t>(fade));
+        }
+        if (rem > fade) {
+            std::memset(frames + got + fade, 0, (rem - fade) * sizeof(int16_t));
+        }
+        last_play_sample_ = 0;
+    } else {
+        std::memset(frames, 0, wanted * sizeof(int16_t));
+        last_play_sample_ = 0;
+        if (++playback_empty_streak_ >= 10) {
+            playback_primed_.store(false, std::memory_order_relaxed);
+            playback_empty_streak_ = 0;
+        }
     }
+
     if (playback_ring_.available_read() == 0) {
         ai_speaking_.store(false, std::memory_order_relaxed);
     }
@@ -228,6 +258,10 @@ void VoiceDaemon::on_backend_text(const std::string& text) {
         const char* tag = (cfg_.backend_mode == BackendMode::Cascade) ? "[PS5Buddy]" : "[Haru-4B]";
         std::printf("%s%s\n", tag, text.c_str());
         std::fflush(stdout);
+        if (hud_) {
+            hud_->append_transcript_token(
+                (cfg_.backend_mode == BackendMode::Cascade) ? "PS5Buddy" : "Haru-4B", text);
+        }
     }
 }
 
@@ -235,6 +269,12 @@ void VoiceDaemon::on_backend_state(BackendState st) {
     backend_state_.store(st, std::memory_order_relaxed);
     if (cfg_.verbose) {
         std::printf("[PS5Buddy] Backend state -> %s\n", backend_state_str(st));
+    }
+    if (hud_) {
+        if (st == BackendState::Connecting) hud_->set_status_line("Loading Haru-4B onto PS5 RADV Vulkan0...");
+        else if (st == BackendState::Ready) hud_->set_status_line("Listening on UDP :24001 - speak naturally in English!");
+        else if (st == BackendState::StandbyLowMemory) hud_->set_status_line("Standby (low system RAM)");
+        else hud_->set_status_line("Backend disconnected");
     }
     sync_dualsense_led();
 }
@@ -264,6 +304,7 @@ void VoiceDaemon::worker_loop() {
 
     auto last_watchdog = std::chrono::steady_clock::now();
     auto last_telemetry = last_watchdog;
+    auto last_hud_sync = last_watchdog;
     bool low_mem_reported = false;
 
     while (running_.load()) {
@@ -348,6 +389,29 @@ void VoiceDaemon::worker_loop() {
                 std::printf("[PS5Buddy][Watchdog] Daemon RSS %.2f MB exceeds soft budget %llu MB\n",
                             snap.process_rss_mb(),
                             static_cast<unsigned long long>(cfg_.max_daemon_rss_mb));
+            }
+        }
+
+        if (hud_) {
+            const auto hud_ms =
+                std::chrono::duration_cast<std::chrono::milliseconds>(now - last_hud_sync).count();
+            if (hud_ms >= 80) {
+                last_hud_sync = now;
+                HudSnapshot hs{};
+                hs.state = backend_state_.load(std::memory_order_relaxed);
+                hs.model_label = (cfg_.backend_mode == BackendMode::Embedded)
+                                     ? "Haru-4B-Q8_0 (PS5 RADV Vulkan)"
+                                     : (backend_ ? backend_->name() : "PS5Buddy");
+                hs.mic_rms = last_mic_rms_.load(std::memory_order_relaxed);
+                hs.ai_rms = last_ai_rms_.load(std::memory_order_relaxed);
+                hs.mic_voice = (!muted_.load(std::memory_order_relaxed) && hs.mic_rms >= cfg_.vad_energy_threshold);
+                hs.ai_speaking = (hs.ai_rms > 0.004f);
+                hs.muted = muted_.load(std::memory_order_relaxed);
+                hs.frames_sent = frames_sent_.load(std::memory_order_relaxed);
+                hs.frames_received = frames_received_.load(std::memory_order_relaxed);
+                hs.rss_mb = static_cast<double>(last_rss_bytes_.load(std::memory_order_relaxed)) / (1024.0 * 1024.0);
+                hs.avg_ms_per_frame = backend_ ? backend_->last_avg_ms() : 0.0;
+                hud_->update_metrics(hs);
             }
         }
 

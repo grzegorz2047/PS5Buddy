@@ -38,6 +38,8 @@ struct DaemonConfig {
     uint16_t mic_udp_port = 0;                   // If > 0, receive mic PCM16 via PS5M UDP packets (for PS5 prospero-win!)
     std::string log_file_path;                   // Optional log file mirror (e.g. C:\PS5Buddy\ps5buddy.log on PS5)
     int benchmark_frames = 0;                    // If > 0, exit cleanly after N frames and print ms/frame stats
+    bool enable_hud = false;                     // Show native Win32 GDI live transcription HUD (PS5 TV / PC)
+    bool hud_fullscreen = false;                 // Borderless fullscreen HUD filling PS5 1920x1080 display
 
     // DualSense HID mute button & orange LED feedback
     bool enable_dualsense_hid = true;
@@ -71,6 +73,7 @@ struct DaemonConfig {
     double temperature = 0.45;           // Lower temperature reduces base-model rambling/gibberish
     int    top_k = 20;
     double guidance_scale = 1.6;
+    double eop_bias = 0.45;              // Positive bias encourages Haru-4B to respond promptly after user finishes speaking
     int  max_seconds = 120;              // Bounds per-conversation VRAM/RAM cache growth in speech.cpp
     bool speak_first = false;
     bool prefer_vulkan = true;

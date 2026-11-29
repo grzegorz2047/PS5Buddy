@@ -386,6 +386,7 @@ constexpr int kOptGender        = 68;
 constexpr int kOptBackchannel   = 69;
 constexpr int kOptSituation     = 72;
 constexpr int kOptGuidanceScale = 73;
+constexpr int kOptEopBias       = 74;
 constexpr int kOptSpeakFirst    = 75;
 
 struct speech_load_params;
@@ -588,8 +589,26 @@ public:
             }
             std::vector<float> f32(sample_count);
             constexpr float kScale = 1.0f / 32768.0f;
+            double sum_sq = 0.0;
             for (size_t i = 0; i < sample_count; ++i) {
-                f32[i] = static_cast<float>(pcm24k_mono[i]) * kScale;
+                const float v = static_cast<float>(pcm24k_mono[i]) * kScale;
+                f32[i] = v;
+                sum_sq += static_cast<double>(v) * v;
+            }
+            // Adaptive speech AGC + soft limiter: brings quiet DualSense/PC mics (~0.02 RMS)
+            // cleanly into Haru-4B's training range (~0.10 RMS) without amplifying silent room floor.
+            const float rms = static_cast<float>(std::sqrt(sum_sq / static_cast<double>(sample_count)));
+            if (rms >= 0.0045f) {
+                const float desired = std::clamp(0.10f / rms, 1.0f, 5.5f);
+                const float alpha = (desired < agc_gain_) ? 0.50f : 0.25f;
+                agc_gain_ += alpha * (desired - agc_gain_);
+            } else {
+                agc_gain_ += 0.05f * (1.0f - agc_gain_);
+            }
+            if (agc_gain_ > 1.05f) {
+                for (float& s : f32) {
+                    s = std::tanh(s * agc_gain_ * 1.05f) * 0.94f;
+                }
             }
             in_queue_.push_back(std::move(f32));
         }
@@ -605,6 +624,7 @@ public:
     }
 
     BackendState state() const noexcept override { return state_.load(); }
+    double last_avg_ms() const noexcept override { return avg_ms_.load(std::memory_order_relaxed); }
 
     std::string name() const override {
         return "embedded-libspeech (" + cfg_.model_path + ", dev=" + chosen_device_ + ")";
@@ -731,6 +751,9 @@ private:
         if (cfg_.guidance_scale >= 1.0 && cfg_.guidance_scale <= 2.0) {
             (void)api_.request_set_float(req, kOptGuidanceScale, cfg_.guidance_scale);
         }
+        if (cfg_.eop_bias != 0.0) {
+            (void)api_.request_set_float(req, kOptEopBias, cfg_.eop_bias);
+        }
         if (cfg_.speak_first) (void)api_.request_set_bool(req, kOptSpeakFirst, 1);
 
         const speech_status st = api_.dialogue_start(
@@ -807,6 +830,7 @@ private:
                 ++pushed_frames;
                 sum_ms += ms;
                 if (ms > max_ms) max_ms = ms;
+                avg_ms_.store(sum_ms / static_cast<double>(pushed_frames), std::memory_order_relaxed);
                 if (cfg_.verbose && (pushed_frames % 15 == 0)) {
                     std::printf("[PS5Buddy][Perf] frames=%llu | avg=%.1f ms/frame | max=%.1f ms (budget 133.3 ms)\n",
                                 static_cast<unsigned long long>(pushed_frames),
@@ -850,6 +874,8 @@ private:
     std::atomic<bool> running_{false};
     std::atomic<bool> low_memory_{false};
     std::atomic<BackendState> state_{BackendState::Disconnected};
+    std::atomic<double> avg_ms_{0.0};
+    float agc_gain_ = 1.0f;
 
     std::mutex queue_mutex_;
     std::condition_variable queue_cv_;

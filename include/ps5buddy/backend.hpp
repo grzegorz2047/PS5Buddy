@@ -44,6 +44,7 @@ public:
     virtual void on_memory_pressure(bool low_memory) = 0;
 
     virtual BackendState state() const noexcept = 0;
+    virtual double last_avg_ms() const noexcept { return 0.0; }
     virtual std::string name() const = 0;
 };
 

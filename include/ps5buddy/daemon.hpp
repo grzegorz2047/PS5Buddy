@@ -4,6 +4,7 @@
 #include "ps5buddy/backend.hpp"
 #include "ps5buddy/config.hpp"
 #include "ps5buddy/dualsense_hid.hpp"
+#include "ps5buddy/hud_window.hpp"
 #include "ps5buddy/resampler.hpp"
 #include "ps5buddy/ring_buffer.hpp"
 #include "ps5buddy/vad.hpp"
@@ -23,6 +24,10 @@ struct DaemonStats {
     uint64_t playback_overflows = 0;
     double   last_rss_mb = 0.0;
     double   last_free_ram_mb = 0.0;
+    double   avg_ms_per_frame = 0.0;
+    float    last_mic_rms = 0.0f;
+    float    last_ai_rms = 0.0f;
+    bool     ai_speaking = false;
     bool     muted = false;
     BackendState backend_state = BackendState::Disconnected;
 };
@@ -41,6 +46,7 @@ public:
     // Optional dependency injection for tests (if omitted, creates platform defaults from config)
     void set_audio_device(std::unique_ptr<IAudioDevice> dev);
     void set_backend(std::unique_ptr<IDialogueBackend> backend);
+    void set_hud(HudWindow* hud) { hud_ = hud; }
 
     bool start();
     void stop();
@@ -65,6 +71,7 @@ private:
     DaemonConfig cfg_;
     std::unique_ptr<IAudioDevice> audio_;
     std::unique_ptr<IDialogueBackend> backend_;
+    HudWindow* hud_ = nullptr;
     DualSenseHid dualsense_;
 
     // Pre-allocated lock-free ring buffers (~1.5s of audio each -> < 300 KB total RAM)
@@ -79,6 +86,8 @@ private:
     std::atomic<bool> muted_{false};
     std::atomic<bool> ai_speaking_{false};
     std::atomic<bool> playback_primed_{false};
+    int playback_empty_streak_ = 0;
+    int16_t last_play_sample_ = 0;
     std::atomic<BackendState> backend_state_{BackendState::Disconnected};
 
     std::atomic<uint64_t> frames_sent_{0};

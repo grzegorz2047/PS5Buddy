@@ -42,7 +42,10 @@ void print_usage(const char* prog) {
         "  --cpu                          Force CPU inference in local/embedded mode (default: Vulkan)\n"
         "  --max-seconds <sec>            Max dialogue session length in seconds (default: 120)\n"
         "  --temperature <float>          Sampling temperature (default: 0.45)\n"
+        "  --eop-bias <float>             End-of-pause response bias (default: 0.45)\n"
         "  --speak-first                  Have Haru-4B open the conversation\n"
+        "  --hud                          Show native Win32 GDI live transcription window (PS5 TV / PC)\n"
+        "  --hud-fullscreen               Run HUD borderless fullscreen (1920x1080 on PS5)\n"
         "  --idle-unload <sec>            Unload local model after idle seconds (default: 120, 0=off)\n"
         "  --mic-udp <port>               Receive DualSense mic via PS5M UDP packets (e.g. 24001 on PS5)\n"
         "  --log-file <path>              Redirect stdout/stderr to log file (e.g. C:\\PS5Buddy\\ps5buddy.log)\n"
@@ -151,8 +154,15 @@ int main(int argc, char** argv) {
             cfg.max_seconds = std::atoi(need_val("--max-seconds"));
         } else if (arg == "--temperature") {
             cfg.temperature = std::strtod(need_val("--temperature"), nullptr);
+        } else if (arg == "--eop-bias") {
+            cfg.eop_bias = std::strtod(need_val("--eop-bias"), nullptr);
         } else if (arg == "--speak-first") {
             cfg.speak_first = true;
+        } else if (arg == "--hud") {
+            cfg.enable_hud = true;
+        } else if (arg == "--hud-fullscreen") {
+            cfg.enable_hud = true;
+            cfg.hud_fullscreen = true;
         } else if (arg == "--idle-unload") {
             cfg.local_idle_unload_sec = std::atoi(need_val("--idle-unload"));
         } else if (arg == "--asr-host") {
@@ -223,9 +233,20 @@ int main(int argc, char** argv) {
     std::signal(SIGINT, signal_handler);
     std::signal(SIGTERM, signal_handler);
 
+    std::unique_ptr<ps5buddy::HudWindow> hud;
+    if (cfg.enable_hud) {
+        hud = std::make_unique<ps5buddy::HudWindow>();
+        hud->start(cfg.hud_fullscreen, "PS5Buddy - Haru-4B Live");
+        hud->set_status_line("Starting PS5Buddy & loading Haru-4B...");
+    }
+
     ps5buddy::VoiceDaemon daemon(cfg);
+    if (hud) {
+        daemon.set_hud(hud.get());
+    }
     if (!daemon.start()) {
         std::fprintf(stderr, "[PS5Buddy] Failed to start voice daemon.\n");
+        if (hud) hud->stop();
         return 1;
     }
 
@@ -239,6 +260,9 @@ int main(int argc, char** argv) {
 
     int exit_code = 0;
     while (!g_stop_requested.load()) {
+        if (hud && hud->close_requested()) {
+            break;
+        }
         if (cfg.benchmark_frames > 0) {
             const auto st = daemon.stats();
             if (st.frames_received >= static_cast<uint64_t>(cfg.benchmark_frames)) {
@@ -275,6 +299,9 @@ int main(int argc, char** argv) {
     }
 
     daemon.stop();
+    if (hud) {
+        hud->stop();
+    }
     const auto final_stats = daemon.stats();
     std::printf("[PS5Buddy] Stopped cleanly | tx=%llu rx=%llu peak/last RSS=%.2f MB\n",
                 static_cast<unsigned long long>(final_stats.frames_sent),

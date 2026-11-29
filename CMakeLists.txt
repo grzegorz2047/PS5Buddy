@@ -28,6 +28,7 @@ add_library(ps5buddy_core STATIC
     src/backend_cascade.cpp
     src/backend_forward.cpp
     src/backend_loopback.cpp
+    src/hud_window.cpp
     src/daemon.cpp
 )
 
@@ -37,7 +38,7 @@ target_include_directories(ps5buddy_core PUBLIC
 
 if(WIN32)
     target_compile_definitions(ps5buddy_core PUBLIC WIN32_LEAN_AND_MEAN NOMINMAX _CRT_SECURE_NO_WARNINGS)
-    target_link_libraries(ps5buddy_core PUBLIC ws2_32 winmm hid setupapi psapi)
+    target_link_libraries(ps5buddy_core PUBLIC ws2_32 winmm hid setupapi psapi user32 gdi32)
     if(MSVC)
         target_compile_options(ps5buddy_core PRIVATE /W4)
     endif()
