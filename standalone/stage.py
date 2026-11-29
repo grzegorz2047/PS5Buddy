@@ -18,12 +18,30 @@ APP_EXE = "ps5buddy.exe"
 APP_ARGS = "ps5buddy.args"
 APP_SUBDIR = "prefix/drive_c/PS5Buddy"
 RUNNER_EXECUTABLE = "runtime/pw_runner.bin"
-RUNTIME_FILES = (
+CORE_RUNTIME_FILES = (
     "ps5buddy.exe",
     "speech.dll",
+)
+OPENSSL_DLL_PAIRS = (
+    ("libssl-3-x64.dll", "libcrypto-3-x64.dll"),
+    ("libssl-4-x64.dll", "libcrypto-4-x64.dll"),
+)
+RUNTIME_FILES = (
+    *CORE_RUNTIME_FILES,
     "libssl-3-x64.dll",
     "libcrypto-3-x64.dll",
 )
+
+
+def resolve_runtime_files(runtime: Path) -> tuple[str, ...]:
+    require_files(runtime, CORE_RUNTIME_FILES)
+    for ssl_dll, crypto_dll in OPENSSL_DLL_PAIRS:
+        if (runtime / ssl_dll).is_file() and (runtime / crypto_dll).is_file():
+            return (*CORE_RUNTIME_FILES, ssl_dll, crypto_dll)
+    raise ValueError(
+        f"Missing OpenSSL DLL pair in {runtime} (expected libssl-3-x64.dll + libcrypto-3-x64.dll "
+        "or libssl-4-x64.dll + libcrypto-4-x64.dll)"
+    )
 
 
 def require_files(root: Path, names: tuple[str, ...]) -> None:
@@ -139,8 +157,9 @@ def stage(
     profile_path: Path | None = None,
     args_path: Path | None = None,
 ) -> None:
-    require_files(runtime, RUNTIME_FILES)
-    for name in RUNTIME_FILES:
+    runtime_files = resolve_runtime_files(runtime)
+    require_files(runtime, runtime_files)
+    for name in runtime_files:
         verify_pe_binary(runtime / name)
 
     src_profile = profile_path or (ROOT / "ps5" / APP_PROFILE)
@@ -178,7 +197,7 @@ def stage(
 
         app_dir = tree / APP_SUBDIR
         app_dir.mkdir(parents=True, exist_ok=True)
-        for name in RUNTIME_FILES:
+        for name in runtime_files:
             shutil.copy2(runtime / name, app_dir / name)
         shutil.copy2(src_args, app_dir / APP_ARGS)
 

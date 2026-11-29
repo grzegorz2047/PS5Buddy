@@ -245,15 +245,19 @@ struct DynClientSsl {
         if (ssl) return true;
 #if defined(_WIN32)
         const std::string dir = exe_directory();
-        for (const auto& c : {dir + "libcrypto-3-x64.dll", dir + "libcrypto-3.dll",
-                              std::string("libcrypto-3-x64.dll"), std::string("libcrypto-3.dll")}) {
+        for (const auto& c : {dir + "libcrypto-3-x64.dll", dir + "libcrypto-4-x64.dll",
+                              dir + "libcrypto-3.dll", dir + "libcrypto-4.dll",
+                              std::string("libcrypto-3-x64.dll"), std::string("libcrypto-4-x64.dll"),
+                              std::string("libcrypto-3.dll"), std::string("libcrypto-4.dll")}) {
             if (c.empty()) continue;
             HMODULE h = LoadLibraryExA(c.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
             if (!h) h = LoadLibraryA(c.c_str());
             if (h) { crypto = h; break; }
         }
-        for (const auto& c : {dir + "libssl-3-x64.dll", dir + "libssl-3.dll",
-                              std::string("libssl-3-x64.dll"), std::string("libssl-3.dll")}) {
+        for (const auto& c : {dir + "libssl-3-x64.dll", dir + "libssl-4-x64.dll",
+                              dir + "libssl-3.dll", dir + "libssl-4.dll",
+                              std::string("libssl-3-x64.dll"), std::string("libssl-4-x64.dll"),
+                              std::string("libssl-3.dll"), std::string("libssl-4.dll")}) {
             if (c.empty()) continue;
             HMODULE h = LoadLibraryExA(c.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
             if (!h) h = LoadLibraryA(c.c_str());

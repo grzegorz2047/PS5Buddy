@@ -92,41 +92,61 @@ jobs:
           cmake -S . -B build -A x64
           cmake --build build --config Release --parallel
 
-      - name: Ensure MINGW64 OpenSSL 3 DLLs (zero MSVC CRT deps)
+      - name: Ensure MINGW64 OpenSSL DLLs (OpenSSL 3 or 4, zero MSVC CRT deps)
         shell: pwsh
         run: |
+          $pairs = @(
+            @("libssl-4-x64.dll", "libcrypto-4-x64.dll"),
+            @("libssl-3-x64.dll", "libcrypto-3-x64.dll")
+          )
           $sslDir = $null
+          $sslName = $null
+          $cryptoName = $null
           foreach ($cand in @("C:\Program Files\Git\mingw64\bin", "C:\msys64\mingw64\bin")) {
-            if ((Test-Path "$cand\libssl-3-x64.dll") -and (Test-Path "$cand\libcrypto-3-x64.dll")) {
-              $sslDir = $cand
-              break
+            foreach ($p in $pairs) {
+              if ((Test-Path "$cand\$($p[0])") -and (Test-Path "$cand\$($p[1])")) {
+                $sslDir = $cand; $sslName = $p[0]; $cryptoName = $p[1]; break
+              }
             }
+            if ($sslDir) { break }
           }
           if (-not $sslDir) {
             & C:\msys64\usr\bin\bash.exe -lc "pacman -Sy --noconfirm --needed mingw-w64-x86_64-openssl"
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            $sslDir = "C:\msys64\mingw64\bin"
+            foreach ($p in $pairs) {
+              if ((Test-Path "C:\msys64\mingw64\bin\$($p[0])") -and (Test-Path "C:\msys64\mingw64\bin\$($p[1])")) {
+                $sslDir = "C:\msys64\mingw64\bin"; $sslName = $p[0]; $cryptoName = $p[1]; break
+              }
+            }
           }
-          if (-not (Test-Path "$sslDir\libssl-3-x64.dll")) {
-            throw "libssl-3-x64.dll still missing in $sslDir"
+          if (-not $sslDir) {
+            Get-ChildItem C:\msys64\mingw64\bin -Filter "libssl*.dll" -ErrorAction SilentlyContinue | Format-Table Name
+            throw "No supported MINGW64 libssl/libcrypto DLL pair found"
           }
-          echo "OPENSSL_MINGW_DIR=$sslDir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          Write-Host "Using MINGW64 OpenSSL 3 from: $sslDir"
+          "OPENSSL_MINGW_DIR=$sslDir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "OPENSSL_SSL_DLL=$sslName" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "OPENSSL_CRYPTO_DLL=$cryptoName" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "Using MINGW64 OpenSSL from ${sslDir}: $sslName + $cryptoName"
 
-      - name: Run C++ unit & integration tests (with OpenSSL 3 auto-TLS)
+      - name: Run C++ unit & integration tests (with OpenSSL auto-TLS)
         shell: pwsh
         run: |
           $env:PATH = "$env:OPENSSL_MINGW_DIR;$env:PATH"
-          .\build\Release\ps5buddy_tests.exe
+          $out = & .\build\Release\ps5buddy_tests.exe 2>&1
+          $out | ForEach-Object { Write-Host $_ }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not ($out -match "live auto-minted CA")) {
+            throw "Expected live OpenSSL auto-TLS test to succeed with $env:OPENSSL_SSL_DLL"
+          }
 
-      - name: Stage Windows x64 runtime (ps5buddy.exe + OpenSSL 3 MinGW DLLs)
+      - name: Stage Windows x64 runtime (ps5buddy.exe + OpenSSL MinGW DLLs)
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path out/runtime/licenses | Out-Null
           Copy-Item build/Release/ps5buddy.exe out/runtime/ps5buddy.exe
           $sslDir = $env:OPENSSL_MINGW_DIR
-          Copy-Item "$sslDir\libssl-3-x64.dll" out/runtime/libssl-3-x64.dll
-          Copy-Item "$sslDir\libcrypto-3-x64.dll" out/runtime/libcrypto-3-x64.dll
+          Copy-Item "$sslDir\$env:OPENSSL_SSL_DLL" "out/runtime/$env:OPENSSL_SSL_DLL"
+          Copy-Item "$sslDir\$env:OPENSSL_CRYPTO_DLL" "out/runtime/$env:OPENSSL_CRYPTO_DLL"
           $rootDir = Split-Path -Parent $sslDir
           foreach ($lic in @("$rootDir\share\licenses\openssl\LICENSE.txt", "$rootDir\share\licenses\openssl\LICENSE")) {
             if (Test-Path $lic) {

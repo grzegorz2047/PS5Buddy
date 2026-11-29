@@ -431,9 +431,13 @@ struct DynOpenSsl {
         // Preload libcrypto next to ps5buddy.exe first so Wine/Windows always resolves libssl's dependency cleanly
         const std::vector<std::string> crypto_candidates = {
             exe_dir + "libcrypto-3-x64.dll",
+            exe_dir + "libcrypto-4-x64.dll",
             exe_dir + "libcrypto-3.dll",
+            exe_dir + "libcrypto-4.dll",
             "libcrypto-3-x64.dll",
+            "libcrypto-4-x64.dll",
             "libcrypto-3.dll",
+            "libcrypto-4.dll",
         };
         for (const auto& c : crypto_candidates) {
             if (c.empty()) continue;
@@ -446,9 +450,13 @@ struct DynOpenSsl {
         }
         const std::vector<std::string> candidates = {
             exe_dir + "libssl-3-x64.dll",
+            exe_dir + "libssl-4-x64.dll",
             exe_dir + "libssl-3.dll",
+            exe_dir + "libssl-4.dll",
             "libssl-3-x64.dll",
+            "libssl-4-x64.dll",
             "libssl-3.dll",
+            "libssl-4.dll",
         };
         for (const auto& c : candidates) {
             if (c.empty()) continue;
