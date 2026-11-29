@@ -31,10 +31,10 @@ html,body{margin:0;padding:0;height:100%;background:radial-gradient(circle at 50
   padding:calc(16px + env(safe-area-inset-top)) 18px calc(22px + env(safe-area-inset-bottom));
   gap:12px;position:relative;
 }
-.topbar{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:32px}
+.topbar{display:flex;align-items:center;justify-content:space-between;gap:6px;min-height:32px;flex-wrap:wrap}
 .pill{
-  display:inline-flex;align-items:center;gap:7px;padding:6px 12px;border-radius:999px;
-  background:rgba(15,23,42,.72);border:1px solid var(--border);font-size:12px;color:#cbd5e1;
+  display:inline-flex;align-items:center;gap:6px;padding:5px 10px;border-radius:999px;
+  background:rgba(15,23,42,.72);border:1px solid var(--border);font-size:11.5px;color:#cbd5e1;
   backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);
 }
 .dot{width:8px;height:8px;border-radius:50%;background:#64748b;box-shadow:0 0 8px rgba(100,116,139,.6);transition:.25s}
@@ -107,7 +107,7 @@ html,body{margin:0;padding:0;height:100%;background:radial-gradient(circle at 50
 .msg.you{align-self:flex-end;background:rgba(16,185,129,.22);border:1px solid rgba(52,211,153,.38);color:#d1fae5;border-bottom-right-radius:5px}
 .msg .who{display:block;font-size:10px;font-weight:700;letter-spacing:.05em;text-transform:uppercase;opacity:.75;margin-bottom:2px}
 .controls{flex-shrink:0;display:flex;flex-direction:column;align-items:center;gap:14px;padding-top:4px}
-.row-btns{display:flex;align-items:center;justify-content:center;gap:22px;width:100%}
+.row-btns{display:flex;align-items:center;justify-content:center;gap:16px;width:100%}
 .ctrl-wrap{display:flex;flex-direction:column;align-items:center;gap:6px}
 .ctrl-lbl{font-size:11px;color:var(--muted);font-weight:500}
 .circle-btn{
@@ -140,8 +140,9 @@ inline const char* kHtmlPart2 = R"PS5HTML(<body>
 <div class="app" id="app">
   <div class="topbar">
     <div class="pill"><span class="dot" id="srvDot"></span><span id="srvLabel">PS5Buddy</span></div>
-    <div style="display:flex;gap:6px;align-items:center">
-      <div class="pill" id="perfPill">PS5 GPU · -- ms</div>
+    <div style="display:flex;gap:5px;align-items:center;flex-wrap:wrap">
+      <div class="pill" id="perfPill">-- ms</div>
+      <a class="pill" href="/setup#tuning" style="text-decoration:none;color:#86efac" title="Dostrój głos, kontekst i zachowanie modelu">🎛️ Strojenie</a>
       <a class="pill" href="/setup#models" style="text-decoration:none;color:#c7d2fe" title="Pobierz lub wybierz modele GGUF">Modele</a>
       <a class="pill" href="/setup" style="text-decoration:none;color:#93c5fd" title="Kod QR i instrukcja">QR</a>
     </div>
@@ -202,6 +203,12 @@ inline const char* kHtmlPart2 = R"PS5HTML(<body>
         </button>
         <span class="ctrl-lbl" id="lblSubs">Napisy</span>
       </div>
+      <div class="ctrl-wrap">
+        <button class="circle-btn" id="btnReset" title="Wyczyść kontekst i zacznij nową rozmowę" aria-label="Reset kontekstu">
+          <svg viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>
+        </button>
+        <span class="ctrl-lbl" id="lblReset">Reset</span>
+      </div>
     </div>
 
     <div class="ctrl-wrap">
@@ -224,10 +231,16 @@ inline const char* kHtmlPart3 = R"PS5HTML(<script>
   const botNameEl = $('botName'), callSub = $('callSub'), bars = [...$('bars').children];
   const tCard = $('transcriptCard'), tLog = $('tLog'), tEmpty = $('tEmpty');
   const btnMute = $('btnMute'), lblMute = $('lblMute'), btnTv = $('btnTv'), lblTv = $('lblTv');
-  const btnSubs = $('btnSubs'), lblSubs = $('lblSubs'), btnCall = $('btnCall'), lblCall = $('lblCall');
+  const btnSubs = $('btnSubs'), lblSubs = $('lblSubs'), btnReset = $('btnReset'), btnCall = $('btnCall'), lblCall = $('lblCall');
   const icoCall = $('icoCall'), errToast = $('errToast');
 
   botNameEl.textContent = CFG.botName || 'Haru-4B';
+  fetch('/api/tuning', { cache: 'no-store' }).then(r => r.ok ? r.json() : null).then(t => {
+    if (t && t.bot_name) {
+      CFG.botName = t.bot_name;
+      botNameEl.textContent = t.bot_name;
+    }
+  }).catch(() => {});
 
   if (!window.isSecureContext && CFG.tlsPort > 0) {
     httpsLink.href = 'https://' + location.hostname + ':' + CFG.tlsPort + '/';
@@ -681,6 +694,16 @@ registerProcessor('ps5-mic-proc', Ps5MicProc);
     appEl.classList.toggle('transcript-expanded', subsMode === 2);
     btnSubs.classList.toggle('active', subsMode !== 0);
     lblSubs.textContent = subsMode === 2 ? 'Duże' : (subsMode === 1 ? 'Napisy' : 'Ukryte');
+  });
+  btnReset.addEventListener('click', async () => {
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      sendJson({ type: 'reset_session' });
+    } else {
+      try { await fetch('/api/tuning/reset', { method: 'POST' }); } catch (_) {}
+    }
+    activeAiEl = null; activeAiText = '';
+    tLog.innerHTML = '<div class="t-empty">Nowa rozmowa — kontekst wyczyszczony.</div>';
+    setErr('');
   });
 })();
 </script>

@@ -377,14 +377,19 @@ constexpr int kSpeechDevGpu  = 1;
 constexpr int kSpeechDevIgpu = 2;
 
 // speech_option values from speech.h v4.3
+constexpr int kOptVoice         = 0;
 constexpr int kOptLanguage      = 1;
+constexpr int kOptSeed          = 2;
 constexpr int kOptMaxSeconds    = 7;
 constexpr int kOptTopK          = 12;
+constexpr int kOptTopP          = 13;
 constexpr int kOptTemperature   = 14;
 constexpr int kOptPersona       = 66;
 constexpr int kOptName          = 67;
 constexpr int kOptGender        = 68;
 constexpr int kOptBackchannel   = 69;
+constexpr int kOptOtherName     = 70;
+constexpr int kOptRelationship  = 71;
 constexpr int kOptSituation     = 72;
 constexpr int kOptGuidanceScale = 73;
 constexpr int kOptEopBias       = 74;
@@ -417,6 +422,7 @@ struct SpeechApi {
 
     speech_status (*model_load)(const char*, const speech_load_params*, speech_model**) = nullptr;
     void (*model_free)(speech_model*) = nullptr;
+    speech_status (*voice_add)(speech_model*, const char*, const char*) = nullptr;
 
     speech_status (*request_new)(speech_model*, speech_request**) = nullptr;
     void (*request_free)(speech_request*) = nullptr;
@@ -522,8 +528,9 @@ struct SpeechApi {
             load_sym("speech_dialogue_free", dialogue_free) &&
             load_sym("speech_dialogue_push", dialogue_push);
 
-        // Optional ASR & threading symbols for live user speech transcription alongside Haru-4B
+        // Optional ASR, voice-cloning & threading symbols for live user transcription & voice lock
         (void)load_sym("speech_load_params_set_threads", load_params_set_threads);
+        (void)load_sym("speech_voice_add", voice_add);
         (void)load_sym("speech_request_set_audio", request_set_audio);
         (void)load_sym("speech_transcribe", transcribe);
         (void)load_sym("speech_request_result", request_result);
@@ -552,7 +559,11 @@ struct SpeechApi {
 
 class EmbeddedSpeechBackend final : public IDialogueBackend {
 public:
-    explicit EmbeddedSpeechBackend(DaemonConfig cfg) : cfg_(std::move(cfg)) {}
+    explicit EmbeddedSpeechBackend(DaemonConfig cfg) : cfg_(std::move(cfg)) {
+        mic_agc_max_gain_.store(std::clamp(cfg_.mic_agc_max_gain, 1.0f, 6.5f), std::memory_order_relaxed);
+        idle_reset_seconds_.store(std::max(0, cfg_.idle_reset_seconds), std::memory_order_relaxed);
+        vad_energy_threshold_.store(std::max(0.003f, cfg_.vad_energy_threshold), std::memory_order_relaxed);
+    }
     ~EmbeddedSpeechBackend() override { stop(); }
 
     bool start(AudioOutputCallback on_audio_out,
@@ -615,22 +626,24 @@ public:
             f32[i] = v;
             sum_sq += static_cast<double>(v) * v;
         }
-        // Adaptive speech AGC + soft limiter: brings quiet DualSense/PC mics (~0.01-0.02 RMS)
-        // cleanly into Haru-4B & Qwen3-ASR's sweet spot (~0.11 RMS) without amplifying room noise.
+        // Adaptive speech AGC + soft limiter: brings quiet DualSense/PC mics cleanly into Haru-4B & Qwen3-ASR's
+        // sweet spot (~0.11 RMS) ONLY when actual speech energy is present (never amplifies quiet room noise).
         const float rms = static_cast<float>(std::sqrt(sum_sq / static_cast<double>(sample_count)));
-        if (rms >= 0.0035f) {
-            const float desired = std::clamp(0.11f / rms, 1.0f, 6.5f);
+        const float max_agc = mic_agc_max_gain_.load(std::memory_order_relaxed);
+        const float agc_floor = std::max(0.008f, vad_energy_threshold_.load(std::memory_order_relaxed) * 0.6f);
+        if (max_agc > 1.02f && rms >= agc_floor) {
+            const float desired = std::clamp(0.11f / rms, 1.0f, max_agc);
             const float alpha = (desired < agc_gain_) ? 0.50f : 0.30f;
             agc_gain_ += alpha * (desired - agc_gain_);
         } else {
-            agc_gain_ += 0.04f * (1.0f - agc_gain_);
+            agc_gain_ += 0.08f * (1.0f - agc_gain_);
         }
-        if (agc_gain_ > 1.05f) {
+        if (max_agc > 1.02f && agc_gain_ > 1.05f) {
             for (float& s : f32) {
                 s = std::tanh(s * agc_gain_ * 1.05f) * 0.94f;
             }
         }
-        // Chrome's WebRTC noiseSuppression hard-gates silence to exact 0.000000; add imperceptible -66 dB
+        // Chrome's WebRTC noiseSuppression and our silence gate emit exact 0.000000; add imperceptible -66 dB
         // natural room-floor dither so Haru-4B's audio encoder never locks onto synthetic digital-zero vectors.
         if (rms < 0.0003f) {
             for (float& s : f32) {
@@ -642,20 +655,25 @@ public:
 
         // Feed optional companion Qwen3-ASR utterance buffer for live "You:" HUD transcription
         if (asr_ready_.load(std::memory_order_relaxed)) {
-            feed_asr_vad_frame(f32, speech_detected || rms >= 0.008f);
+            feed_asr_vad_frame(f32, speech_detected || rms >= std::max(0.008f, agc_floor));
         }
 
-        // If Haru-4B sat in >22s of total silence (neither user nor AI spoke) and the user starts speaking
-        // now, rotate a fresh dialogue session automatically so the KV-cache isn't stuck predicting silence.
-        if (speech_detected || rms >= 0.012f) {
-            if (idle_quiet_frames_.load(std::memory_order_relaxed) >= 165) {
-                idle_quiet_frames_.store(0, std::memory_order_relaxed);
-                reset_session();
+        // Optional idle-silence context reset (DISABLED by default so context & voice are never silently lost).
+        const int idle_rst_sec = idle_reset_seconds_.load(std::memory_order_relaxed);
+        if (idle_rst_sec > 0) {
+            const uint64_t threshold_frames = static_cast<uint64_t>(idle_rst_sec * 15 / 2); // 7.5 Hz
+            if (speech_detected || rms >= 0.012f) {
+                if (idle_quiet_frames_.load(std::memory_order_relaxed) >= threshold_frames) {
+                    idle_quiet_frames_.store(0, std::memory_order_relaxed);
+                    reset_session();
+                } else {
+                    idle_quiet_frames_.store(0, std::memory_order_relaxed);
+                }
             } else {
-                idle_quiet_frames_.store(0, std::memory_order_relaxed);
+                idle_quiet_frames_.fetch_add(1, std::memory_order_relaxed);
             }
         } else {
-            idle_quiet_frames_.fetch_add(1, std::memory_order_relaxed);
+            idle_quiet_frames_.store(0, std::memory_order_relaxed);
         }
 
         {
@@ -678,9 +696,13 @@ public:
     void set_model_manager(ModelManager* mgr) override {
         model_mgr_ = mgr;
         if (model_mgr_) {
+            const ModelTuningConfig saved = model_mgr_->tuning();
             std::lock_guard<std::mutex> lk(path_mutex_);
-            const std::string saved_lang = model_mgr_->language();
-            if (!saved_lang.empty()) cfg_.language = saved_lang;
+            cfg_.apply_tuning(saved);
+            mic_agc_max_gain_.store(saved.mic_agc_max_gain, std::memory_order_relaxed);
+            idle_reset_seconds_.store(saved.idle_reset_seconds, std::memory_order_relaxed);
+            vad_energy_threshold_.store(saved.vad_energy_threshold, std::memory_order_relaxed);
+            if (!saved.voice_path.empty()) voice_dirty_.store(true, std::memory_order_release);
         }
     }
 
@@ -693,6 +715,48 @@ public:
                     lang_code.c_str());
         std::fflush(stdout);
         reset_session();
+    }
+
+    void apply_tuning(const ModelTuningConfig& t) override {
+        mic_agc_max_gain_.store(t.mic_agc_max_gain, std::memory_order_relaxed);
+        idle_reset_seconds_.store(t.idle_reset_seconds, std::memory_order_relaxed);
+        vad_energy_threshold_.store(t.vad_energy_threshold, std::memory_order_relaxed);
+
+        bool need_session_restart = false;
+        {
+            std::lock_guard<std::mutex> lk(path_mutex_);
+            const bool voice_changed =
+                (cfg_.voice_path != t.voice_path) ||
+                (!t.voice_path.empty() && last_voice_revision_ != t.voice_revision);
+            need_session_restart =
+                (cfg_.language != t.language) ||
+                (cfg_.bot_name != t.bot_name) ||
+                (cfg_.bot_gender != t.bot_gender) ||
+                (cfg_.other_name != t.other_name) ||
+                (cfg_.relationship != t.relationship) ||
+                (cfg_.situation != t.situation) ||
+                (cfg_.persona_prompt != t.persona_prompt) ||
+                (cfg_.backchannel != t.backchannel) ||
+                (std::fabs(cfg_.temperature - t.temperature) > 1e-4) ||
+                (cfg_.top_k != t.top_k) ||
+                (std::fabs(cfg_.top_p - t.top_p) > 1e-4) ||
+                (std::fabs(cfg_.guidance_scale - t.guidance_scale) > 1e-4) ||
+                (std::fabs(cfg_.eop_bias - t.eop_bias) > 1e-4) ||
+                (cfg_.seed != t.seed) ||
+                (cfg_.max_seconds != t.max_seconds) ||
+                (cfg_.speak_first != t.speak_first) ||
+                voice_changed;
+            cfg_.apply_tuning(t);
+            last_voice_revision_ = t.voice_revision;
+            if (voice_changed) {
+                voice_dirty_.store(true, std::memory_order_release);
+            }
+        }
+        if (need_session_restart) {
+            std::printf("[PS5Buddy][Embedded] Tuning updated; restarting Haru-4B dialogue session...\n");
+            std::fflush(stdout);
+            reset_session();
+        }
     }
 
     void reload_model(ModelSlot slot, const std::string& resolved_path) override {
@@ -854,30 +918,91 @@ private:
             return false;
         }
 
-        std::string active_lang;
+        ModelTuningConfig snap;
         {
             std::lock_guard<std::mutex> lk(path_mutex_);
-            active_lang = cfg_.language;
+            snap = cfg_.to_tuning();
         }
+
+        // Load / register reference voice sample (.wav or .voice.gguf) on demand to lock Haru-4B speaker timbre
+        std::string active_voice_name;
+        if (!snap.voice_path.empty() && api_.voice_add) {
+            const bool need_add = voice_dirty_.exchange(false, std::memory_order_acq_rel) ||
+                                  (loaded_voice_path_ != snap.voice_path) ||
+                                  loaded_voice_name_.empty();
+            if (need_add) {
+                const std::string vname = "user_v" + std::to_string(++voice_counter_);
+                const speech_status vst = api_.voice_add(model_, vname.c_str(), snap.voice_path.c_str());
+                if (vst == kSpeechOk) {
+                    loaded_voice_path_ = snap.voice_path;
+                    loaded_voice_name_ = vname;
+                    std::printf("[PS5Buddy][Embedded] Locked Haru-4B voice '%s' from %s\n",
+                                vname.c_str(), snap.voice_path.c_str());
+                    std::fflush(stdout);
+                } else {
+                    std::fprintf(stderr, "[PS5Buddy][Embedded] speech_voice_add failed (%s): %s\n",
+                                 api_.status_name(vst), api_.last_error());
+                    std::fflush(stderr);
+                    loaded_voice_path_.clear();
+                    loaded_voice_name_.clear();
+                }
+            }
+            active_voice_name = loaded_voice_name_;
+        } else {
+            voice_dirty_.store(false, std::memory_order_relaxed);
+            loaded_voice_path_.clear();
+            loaded_voice_name_.clear();
+        }
+
         auto opt_str = [&](int opt, const std::string& v) {
             if (!v.empty()) (void)api_.request_set_string(req, opt, v.c_str());
         };
-        opt_str(kOptLanguage, active_lang);
-        opt_str(kOptName, cfg_.bot_name);
-        opt_str(kOptGender, cfg_.bot_gender);
-        opt_str(kOptBackchannel, cfg_.backchannel);
-        opt_str(kOptSituation, cfg_.situation);
-        opt_str(kOptPersona, cfg_.persona_prompt);
-        if (cfg_.max_seconds > 0) (void)api_.request_set_float(req, kOptMaxSeconds, static_cast<double>(cfg_.max_seconds));
-        if (cfg_.temperature > 0.0) (void)api_.request_set_float(req, kOptTemperature, cfg_.temperature);
-        if (cfg_.top_k > 0) (void)api_.request_set_int(req, kOptTopK, cfg_.top_k);
-        if (cfg_.guidance_scale >= 1.0 && cfg_.guidance_scale <= 2.0) {
-            (void)api_.request_set_float(req, kOptGuidanceScale, cfg_.guidance_scale);
+        if (!active_voice_name.empty()) {
+            opt_str(kOptVoice, active_voice_name);
         }
-        if (cfg_.eop_bias != 0.0) {
-            (void)api_.request_set_float(req, kOptEopBias, cfg_.eop_bias);
+        opt_str(kOptLanguage, snap.language);
+
+        // Haru-4B requires an explicit language whenever character card fields are passed;
+        // sending card fields alongside language="auto" is rejected by speech.cpp with InvalidArgument.
+        const bool card_allowed = (!snap.language.empty() && snap.language != "auto");
+        if (card_allowed) {
+            opt_str(kOptName, snap.bot_name);
+            opt_str(kOptGender, snap.bot_gender);
+            opt_str(kOptBackchannel, snap.backchannel);
+            opt_str(kOptOtherName, snap.other_name);
+            opt_str(kOptRelationship, snap.relationship);
+            opt_str(kOptSituation, snap.situation);
+            opt_str(kOptPersona, snap.persona_prompt);
         }
-        if (cfg_.speak_first) (void)api_.request_set_bool(req, kOptSpeakFirst, 1);
+
+        if (snap.max_seconds > 0) {
+            (void)api_.request_set_float(req, kOptMaxSeconds, static_cast<double>(snap.max_seconds));
+        }
+        if (snap.temperature >= 0.0) {
+            (void)api_.request_set_float(req, kOptTemperature, snap.temperature);
+        }
+        if (snap.top_k >= 0) {
+            (void)api_.request_set_int(req, kOptTopK, snap.top_k);
+        }
+        if (snap.top_p > 0.0 && snap.top_p <= 1.0) {
+            (void)api_.request_set_float(req, kOptTopP, snap.top_p);
+        }
+        if (snap.guidance_scale >= 1.0 && snap.guidance_scale <= 2.0) {
+            (void)api_.request_set_float(req, kOptGuidanceScale, snap.guidance_scale);
+        }
+        (void)api_.request_set_float(req, kOptEopBias, snap.eop_bias);
+        if (snap.seed >= 0) {
+            (void)api_.request_set_int(req, kOptSeed, snap.seed);
+        }
+        (void)api_.request_set_bool(req, kOptSpeakFirst, snap.speak_first ? 1 : 0);
+
+        std::printf("[PS5Buddy][Embedded] Dialogue start: lang=%s card=%s voice=%s seed=%lld "
+                    "temp=%.2f top_k=%d top_p=%.2f guid=%.2f eop=%.2f max_s=%d bc=%s\n",
+                    snap.language.c_str(), card_allowed ? "on" : "off(auto)",
+                    active_voice_name.empty() ? "default" : active_voice_name.c_str(),
+                    static_cast<long long>(snap.seed), snap.temperature, snap.top_k, snap.top_p,
+                    snap.guidance_scale, snap.eop_bias, snap.max_seconds, snap.backchannel.c_str());
+        std::fflush(stdout);
 
         const speech_status st = api_.dialogue_start(
             req, static_cast<int>(kHaruSampleRate), &EmbeddedSpeechBackend::on_dialogue_frame_trampoline,
@@ -902,6 +1027,8 @@ private:
             api_.model_free(model_);
             model_ = nullptr;
         }
+        loaded_voice_path_.clear();
+        loaded_voice_name_.clear();
         if (model_mgr_) {
             model_mgr_->set_loaded_state(ModelSlot::Haru, false);
         }
@@ -1245,6 +1372,14 @@ private:
     std::atomic<uint64_t> idle_quiet_frames_{0};
     std::atomic<BackendState> state_{BackendState::Disconnected};
     std::atomic<double> avg_ms_{0.0};
+    std::atomic<float> mic_agc_max_gain_{2.5f};
+    std::atomic<int> idle_reset_seconds_{0};
+    std::atomic<float> vad_energy_threshold_{0.015f};
+    std::atomic<bool> voice_dirty_{false};
+    uint64_t last_voice_revision_ = 0;
+    uint64_t voice_counter_ = 0;
+    std::string loaded_voice_path_;
+    std::string loaded_voice_name_;
     float agc_gain_ = 1.0f;
     uint32_t dither_rng_ = 0x9E3779B9u;
 

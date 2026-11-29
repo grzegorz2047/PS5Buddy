@@ -114,7 +114,23 @@ Na ekranie telefonu (`https://<IP-PS5>:8443/`):
 - **Wycisz (Mikrofon):** Wycisza Twój mikrofon w trakcie rozmowy.
 - **Dźwięk z TV:** Pozwala wybrać, czy głos Haru-4B słychać tylko w telefonie (prywatna rozmowa), czy **także** z głośników telewizora PS5.
 - **Transkrypcja na żywo:** Tekst Twoich słów (`Ty:`) i odpowiedzi AI (`Haru-4B:`) pojawia się jednocześnie w telefonie i na ekranie telewizora!
-- **Przyciski `Modele` i `QR` w prawym górnym rogu:** Szybki powrót do pobierania modeli, zmiany języka lub kodów QR.
+- **Przyciski `🎛️ Strojenie`, `Modele` i `QR` w prawym górnym rogu:** Szybki powrót do dostrajania modelu, pobierania plików, zmiany języka lub kodów QR.
+- **Przycisk `Reset` (obok napisów):** Jednym kliknięciem czyści pamięć bieżącej rozmowy i zaczyna ją od nowa bez przeładowywania modelu.
+
+---
+
+## Krok 7: Dostrajanie modelu (zakładka 🎛️ Strój / `/setup#tuning`)
+
+Możesz w dowolnym momencie dostroić zachowanie Haru-4B na żywo z telefonu (ustawienia zapisują się trwale w `models.cfg`):
+
+- **⚡ Szybkie profile (1 kliknięcie):** `🎯 Stabilny (Zalecany)`, `💬 Kumpel do gry`, `🤫 Cichy słuchacz` (nie przerywa) oraz `⚡ Żywiołowy`.
+- **🛡️ Dłuższy kontekst i brak „mówienia do siebie”:**
+  - **Długość pamięci rozmowy (`max_seconds`):** domyślnie **10 minut** (`600 s`, regulacja `1–30 min`), auto-reset po ciszy domyślnie **wyłączony**.
+  - **Chęć zabierania głosu (`eop_bias`):** domyślnie `0.00` (oficjalne Haru-4B). Obniż (np. `-0.35`), jeśli model zbyt wcześnie się wtrąca; podnieś, jeśli chcesz szybszych odpowiedzi.
+  - **Bramka ciszy i anty-echo (`Noise Gate` + `VAD` + `Barge-in` + `AGC`):** odcina szum pokoju i echo głośnika telefonu, dzięki czemu model nie odpowiada własnemu echu.
+- **🎤 Blokada głosu (przeciw zmianie barwy głosu):**
+  - Nagraj **6-sekundową próbkę głosu** prosto z telefonu (przez HTTPS), wgraj plik `.wav` albo wskaż `.wav` / `.voice.gguf` na PS5, a także ustaw **stały `Seed`** i wyższe **`Guidance CFG` (`1.70–1.90`)** — Haru-4B zakotwiczy się w jednej stabilnej barwie głosu.
+- **🎭 Karta postaci i próbkowanie:** zmiana języka, imienia AI, płci głosu, Twojego imienia, relacji, sytuacji, opisu osobowości oraz temperatury / Top-K / Top-P.
 
 > **Alternatywa bez telefonu:** Możesz też mówić bezpośrednio do mikrofonu w padzie DualSense na PS5 (wysyłając na konsolę `ps5_mic_bridge.elf` na port `9021`) albo przekazać mikrofon z PC komendą `ps5buddy.exe --mode forward --host <IP-PS5> --port 24001`.
 

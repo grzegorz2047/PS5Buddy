@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 
@@ -17,20 +18,23 @@ struct VadResult {
 // and echo-guard barge-in multiplier for full-duplex DualSense mic/speaker use.
 class VoiceActivityDetector {
 public:
-    VoiceActivityDetector(float base_threshold = 0.012f,
-                          float barge_in_multiplier = 2.2f,
+    VoiceActivityDetector(float base_threshold = 0.015f,
+                          float barge_in_multiplier = 2.5f,
                           int hangover_frames = 4);
 
+    // Thread-safe live threshold update (safe to call from HTTP config thread)
+    void configure(float base_threshold, float barge_in_multiplier);
+
     // Analyzes one mono PCM16 frame (3200 samples = 133.3 ms at 24 kHz).
-    // `ai_speaking` raises the threshold to reject DualSense speaker echo while keeping
+    // `ai_speaking` raises the threshold to reject speaker echo while keeping
     // clear human barge-in responsive.
     VadResult process(const int16_t* pcm, size_t sample_count, bool ai_speaking);
 
     void reset();
 
 private:
-    float base_threshold_;
-    float barge_in_multiplier_;
+    std::atomic<float> base_threshold_;
+    std::atomic<float> barge_in_multiplier_;
     int   hangover_frames_;
 
     float noise_floor_;

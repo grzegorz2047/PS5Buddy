@@ -11,10 +11,15 @@ VoiceActivityDetector::VoiceActivityDetector(float base_threshold,
     : base_threshold_(std::max(0.0005f, base_threshold))
     , barge_in_multiplier_(std::max(1.0f, barge_in_multiplier))
     , hangover_frames_(std::max(0, hangover_frames))
-    , noise_floor_(base_threshold * 0.35f) {}
+    , noise_floor_(std::max(0.0005f, base_threshold) * 0.35f) {}
+
+void VoiceActivityDetector::configure(float base_threshold, float barge_in_multiplier) {
+    base_threshold_.store(std::max(0.0005f, base_threshold), std::memory_order_relaxed);
+    barge_in_multiplier_.store(std::max(1.0f, barge_in_multiplier), std::memory_order_relaxed);
+}
 
 void VoiceActivityDetector::reset() {
-    noise_floor_ = base_threshold_ * 0.35f;
+    noise_floor_ = base_threshold_.load(std::memory_order_relaxed) * 0.35f;
     hangover_remaining_ = 0;
 }
 
@@ -43,9 +48,12 @@ VadResult VoiceActivityDetector::process(const int16_t* pcm, size_t sample_count
     const float rms = static_cast<float>(std::sqrt(sum_sq / static_cast<double>(sample_count))) * kNorm;
     const float zcr = static_cast<float>(zero_crossings) / static_cast<float>(sample_count - 1);
 
-    float effective_threshold = std::max(base_threshold_, noise_floor_ * 2.8f);
+    const float base_thr = base_threshold_.load(std::memory_order_relaxed);
+    const float barge_mul = barge_in_multiplier_.load(std::memory_order_relaxed);
+
+    float effective_threshold = std::max(base_thr, noise_floor_ * 2.8f);
     if (ai_speaking) {
-        effective_threshold *= barge_in_multiplier_;
+        effective_threshold *= barge_mul;
     }
 
     // Human speech at 24 kHz has moderate ZCR; reject pure ultra-high-frequency click/static bursts
@@ -62,7 +70,7 @@ VadResult VoiceActivityDetector::process(const int16_t* pcm, size_t sample_count
         // Slowly track ambient noise floor only when not in active speech and AI isn't playing
         if (!ai_speaking && hangover_remaining_ == 0 && rms < effective_threshold * 1.25f) {
             noise_floor_ = 0.94f * noise_floor_ + 0.06f * rms;
-            noise_floor_ = std::clamp(noise_floor_, 0.0005f, base_threshold_ * 1.8f);
+            noise_floor_ = std::clamp(noise_floor_, 0.0005f, base_thr * 1.8f);
         }
     }
 

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "ps5buddy/config.hpp"
+
 #include <atomic>
 #include <cstdint>
 #include <functional>
@@ -53,8 +55,10 @@ class ModelManager {
 public:
     using ReloadCallback = std::function<void(ModelSlot slot, const std::string& resolved_path)>;
     using LanguageCallback = std::function<void(const std::string& lang_code)>;
+    using TuningCallback = std::function<void(const ModelTuningConfig& tuning)>;
 
     explicit ModelManager(std::string storage_dir = {}, std::string default_language = "en");
+    ModelManager(std::string storage_dir, const ModelTuningConfig& default_tuning);
     ~ModelManager();
 
     ModelManager(const ModelManager&) = delete;
@@ -62,12 +66,24 @@ public:
 
     void set_reload_callback(ReloadCallback cb);
     void set_language_callback(LanguageCallback cb);
+    void set_tuning_callback(TuningCallback cb);
     void set_loaded_state(ModelSlot slot, bool loaded, const std::string& active_path = {});
 
     std::string language() const;
     bool set_language(const std::string& lang_code, std::string& message_out);
     static const std::vector<LanguageOption>& supported_languages();
     static bool is_supported_language(const std::string& lang_code);
+
+    // Live model tuning (persisted in models.cfg, applied immediately to Haru-4B & VAD/AGC)
+    ModelTuningConfig tuning() const;
+    bool set_tuning(const ModelTuningConfig& next, std::string& message_out);
+    bool apply_tuning_preset(const std::string& preset_id, std::string& message_out);
+    bool set_voice_path(const std::string& path_or_empty, std::string& message_out);
+    bool save_voice_reference_wav(const uint8_t* wav_data, size_t len, std::string& message_out);
+    bool clear_voice_reference(std::string& message_out);
+    std::string tuning_json() const;
+    static ModelTuningConfig sanitize_tuning(ModelTuningConfig t);
+    static bool is_valid_voice_file(const std::string& path, uint64_t* out_size = nullptr);
 
     // Resolves best available GGUF path for `slot` (custom config -> explicit CLI path -> auto-discovery).
     std::string resolve_model_path(ModelSlot slot, const std::string& configured_path = "auto") const;

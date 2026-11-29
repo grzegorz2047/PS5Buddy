@@ -1324,6 +1324,147 @@ void test_auto_tls_cert_generation() {
     fs::remove_all(tmp, ec);
 }
 
+void test_model_tuning_and_voice_lock() {
+    namespace fs = std::filesystem;
+    const fs::path tmp = fs::temp_directory_path() / "ps5buddy_test_tuning";
+    std::error_code ec;
+    fs::remove_all(tmp, ec);
+    fs::create_directories(tmp, ec);
+
+    // 1. Sanitization & clamping
+    ps5buddy::ModelTuningConfig dirty{};
+    dirty.language = "bogus";
+    dirty.bot_name = "  Jarvis\nInjected  ";
+    dirty.bot_gender = "other";
+    dirty.backchannel = "extreme";
+    dirty.temperature = 9.9;
+    dirty.top_k = 999;
+    dirty.top_p = 5.0;
+    dirty.guidance_scale = 4.2;
+    dirty.eop_bias = -99.0;
+    dirty.max_seconds = 99999;
+    dirty.idle_reset_seconds = 5;
+    dirty.vad_energy_threshold = 0.0001f;
+    dirty.vad_barge_in_multiplier = 9.0f;
+    dirty.mic_agc_max_gain = 15.0f;
+    const auto clean = ps5buddy::ModelManager::sanitize_tuning(dirty);
+    CHECK(clean.language == "en", "invalid language falls back to en");
+    CHECK(clean.bot_name == "Jarvis Injected", "bot_name strips newlines");
+    CHECK(clean.bot_gender == "male", "invalid gender falls back to male");
+    CHECK(clean.backchannel == "low", "invalid backchannel falls back to low");
+    CHECK(clean.temperature <= 1.50 && clean.top_k == 100 && clean.top_p <= 1.0, "sampling clamped");
+    CHECK(clean.guidance_scale == 2.0 && clean.eop_bias == -3.0 && clean.max_seconds == 1800, "haru bounds clamped");
+    CHECK(clean.idle_reset_seconds == 30, "positive idle_reset clamped to >=30s");
+    CHECK(clean.vad_energy_threshold >= 0.003f && clean.vad_barge_in_multiplier <= 4.5f && clean.mic_agc_max_gain <= 6.5f,
+          "audio pipeline bounds clamped");
+
+    // 2. Live VAD configure
+    ps5buddy::VoiceActivityDetector vad(0.015f, 2.5f, 2);
+    std::vector<int16_t> quiet_frame(ps5buddy::kHaruFrameSamples, 700); // ~0.021 RMS
+    const auto r1 = vad.process(quiet_frame.data(), quiet_frame.size(), false);
+    CHECK(r1.speech_active, "0.021 RMS triggers at 0.015 threshold");
+    vad.configure(0.045f, 3.0f);
+    vad.reset();
+    const auto r2 = vad.process(quiet_frame.data(), quiet_frame.size(), false);
+    CHECK(!r2.speech_active, "0.021 RMS rejected after live VAD threshold raise to 0.045");
+
+    // 3. REST API (/api/tuning, /api/tuning/voice, /api/tuning/reset) + models.cfg persistence
+    std::atomic<int> tuning_callbacks{0};
+    std::atomic<int> reset_callbacks{0};
+    constexpr uint16_t kPort = 24896;
+    {
+        ps5buddy::ModelManager mm(tmp.string());
+        const auto def = mm.tuning();
+        CHECK(def.eop_bias == 0.0 && def.max_seconds == 600 && def.idle_reset_seconds == 0 && def.gate_silence_when_idle,
+              "default tuning ships anti-self-talk & 10-min context defaults");
+
+        mm.set_tuning_callback([&](const ps5buddy::ModelTuningConfig&) {
+            tuning_callbacks.fetch_add(1);
+        });
+
+        ps5buddy::WebCallServer web;
+        ps5buddy::WebCallConfig wcfg{};
+        wcfg.http_port = kPort;
+        wcfg.https_port = 0;
+        wcfg.model_mgr = &mm;
+        ps5buddy::WebCallCallbacks wcbs{};
+        wcbs.on_reset_session = [&]() { reset_callbacks.fetch_add(1); };
+        CHECK(web.start(wcfg, std::move(wcbs)), "WebCallServer starts for tuning API test");
+
+        // Update tuning fields via POST /api/tuning
+        const std::string body =
+            "{\"language\":\"de\",\"bot_name\":\"Klara\",\"bot_gender\":\"female\","
+            "\"other_name\":\"Grzegorz\",\"relationship\":\"Best friends\","
+            "\"backchannel\":\"low\",\"eop_bias\":-0.35,\"guidance_scale\":1.85,"
+            "\"temperature\":0.52,\"top_k\":18,\"top_p\":0.88,\"seed\":777,"
+            "\"max_seconds\":900,\"speak_first\":true,\"idle_reset_seconds\":0,"
+            "\"gate_silence_when_idle\":true,\"vad_energy_threshold\":0.022,"
+            "\"vad_barge_in_multiplier\":3.1,\"mic_agc_max_gain\":1.75}";
+        const auto r_set = ps5buddy::http_post(
+            "127.0.0.1", kPort, "/api/tuning", "application/json",
+            reinterpret_cast<const uint8_t*>(body.data()), body.size(), 3000);
+        const std::string r_set_s(r_set.body.begin(), r_set.body.end());
+        CHECK(r_set.status_code == 200 && r_set_s.find("\"ok\":true") != std::string::npos &&
+                  r_set_s.find("\"bot_name\":\"Klara\"") != std::string::npos,
+              "POST /api/tuning applies custom parameters");
+        CHECK(tuning_callbacks.load() == 1, "TuningCallback fired on POST /api/tuning");
+
+        // Preset via POST /api/tuning
+        const std::string preset_body = "{\"preset\":\"listener\"}";
+        const auto r_pre = ps5buddy::http_post(
+            "127.0.0.1", kPort, "/api/tuning", "application/json",
+            reinterpret_cast<const uint8_t*>(preset_body.data()), preset_body.size(), 3000);
+        CHECK(r_pre.status_code == 200 && mm.tuning().eop_bias < -0.3 && mm.tuning().bot_name == "Klara",
+              "preset applies acoustic tuning while preserving user bot_name");
+
+        // Manual session reset endpoint
+        const auto r_rst = ps5buddy::http_post(
+            "127.0.0.1", kPort, "/api/tuning/reset", "application/json", nullptr, 0, 3000);
+        CHECK(r_rst.status_code == 200 && reset_callbacks.load() == 1, "POST /api/tuning/reset fires on_reset_session");
+
+        // Upload real 24 kHz mono WAV reference voice to POST /api/tuning/voice
+        std::vector<int16_t> voice_pcm(2400, 1200);
+        const auto wav = ps5buddy::encode_wav_pcm16(voice_pcm.data(), voice_pcm.size(), 24000, 1);
+        const auto r_wav = ps5buddy::http_post(
+            "127.0.0.1", kPort, "/api/tuning/voice", "audio/wav", wav.data(), wav.size(), 3000);
+        const std::string r_wav_s(r_wav.body.begin(), r_wav.body.end());
+        CHECK(r_wav.status_code == 200 && r_wav_s.find("\"voice_active\":true") != std::string::npos,
+              "POST /api/tuning/voice saves WAV and enables voice lock");
+        CHECK(mm.tuning().voice_revision >= 1 && fs::exists(tmp / "custom_voice.wav"),
+              "custom_voice.wav written and voice_revision bumped");
+
+        // Reject corrupt payload
+        const std::string bad_wav = "NOT_A_WAV_FILE_PAYLOAD_123456789012345678901234567890";
+        const auto r_bad = ps5buddy::http_post(
+            "127.0.0.1", kPort, "/api/tuning/voice", "audio/wav",
+            reinterpret_cast<const uint8_t*>(bad_wav.data()), bad_wav.size(), 3000);
+        CHECK(r_bad.status_code == 400, "corrupt WAV rejected with HTTP 400");
+
+        web.stop();
+    }
+
+    // 4. Verify full persistence across ModelManager reload from models.cfg
+    {
+        ps5buddy::ModelManager mm2(tmp.string());
+        const auto t2 = mm2.tuning();
+        CHECK(t2.language == "de" && t2.bot_name == "Klara" && t2.bot_gender == "female",
+              "identity tuning persisted in models.cfg");
+        CHECK(t2.other_name == "Grzegorz" && t2.relationship == "Best friends",
+              "other_name & relationship persisted in models.cfg");
+        CHECK(t2.seed == 777 && t2.max_seconds == 900 && std::fabs(t2.guidance_scale - 1.85) < 0.01,
+              "seed, max_seconds & guidance_scale persisted in models.cfg");
+        CHECK(!t2.voice_path.empty() && ps5buddy::ModelManager::is_valid_voice_file(t2.voice_path),
+              "custom_voice.wav reference persisted in models.cfg");
+
+        std::string msg;
+        CHECK(mm2.clear_voice_reference(msg) && mm2.tuning().voice_path.empty(),
+              "clear_voice_reference removes voice lock cleanly");
+    }
+
+    fs::remove_all(tmp, ec);
+    std::printf("[PASS] test_model_tuning_and_voice_lock (presets, WAV voice lock, VAD live, models.cfg)\n");
+}
+
 } // namespace
 
 int main() {
@@ -1344,6 +1485,7 @@ int main() {
     test_qr_code_iso18004_decode_and_svg();
     test_model_manager_and_api();
     test_auto_tls_cert_generation();
+    test_model_tuning_and_voice_lock();
 
     if (g_failed > 0) {
         std::fprintf(stderr, "\nTotal failures: %d\n", g_failed);

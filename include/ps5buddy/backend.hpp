@@ -52,6 +52,7 @@ public:
     virtual void set_model_manager(ModelManager*) {}
     virtual void reload_model(ModelSlot, const std::string&) {}
     virtual void set_language(const std::string&) {}
+    virtual void apply_tuning(const ModelTuningConfig&) {}
 
     virtual BackendState state() const noexcept = 0;
     virtual double last_avg_ms() const noexcept { return 0.0; }

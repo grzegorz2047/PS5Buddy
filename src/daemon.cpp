@@ -54,6 +54,8 @@ VoiceDaemon::VoiceDaemon(DaemonConfig cfg)
     , playback_resampler_(kHaruSampleRate, kHaruChannels, cfg_.hw_sample_rate, cfg_.hw_playback_channels)
     , vad_(cfg_.vad_energy_threshold, cfg_.vad_barge_in_multiplier, cfg_.vad_hangover_frames) {
     muted_.store(cfg_.start_muted);
+    gate_silence_when_idle_.store(cfg_.gate_silence_when_idle, std::memory_order_relaxed);
+    vad_energy_threshold_.store(cfg_.vad_energy_threshold, std::memory_order_relaxed);
 }
 
 VoiceDaemon::~VoiceDaemon() {
@@ -80,7 +82,13 @@ bool VoiceDaemon::start() {
         backend_ = create_backend(cfg_);
     }
     if (!model_mgr_ && (cfg_.backend_mode == BackendMode::Embedded || cfg_.web_port > 0 || cfg_.web_tls_port > 0)) {
-        model_mgr_ = std::make_unique<ModelManager>(std::string{}, cfg_.language);
+        model_mgr_ = std::make_unique<ModelManager>(std::string{}, cfg_.to_tuning());
+        const ModelTuningConfig saved_tuning = model_mgr_->tuning();
+        cfg_.apply_tuning(saved_tuning);
+        vad_.configure(saved_tuning.vad_energy_threshold, saved_tuning.vad_barge_in_multiplier);
+        gate_silence_when_idle_.store(saved_tuning.gate_silence_when_idle, std::memory_order_relaxed);
+        vad_energy_threshold_.store(saved_tuning.vad_energy_threshold, std::memory_order_relaxed);
+
         model_mgr_->set_reload_callback([this](ModelSlot slot, const std::string& path) {
             if (backend_) {
                 backend_->reload_model(slot, path);
@@ -90,6 +98,14 @@ bool VoiceDaemon::start() {
             cfg_.language = lang;
             if (backend_) {
                 backend_->set_language(lang);
+            }
+        });
+        model_mgr_->set_tuning_callback([this](const ModelTuningConfig& t) {
+            vad_.configure(t.vad_energy_threshold, t.vad_barge_in_multiplier);
+            gate_silence_when_idle_.store(t.gate_silence_when_idle, std::memory_order_relaxed);
+            vad_energy_threshold_.store(t.vad_energy_threshold, std::memory_order_relaxed);
+            if (backend_) {
+                backend_->apply_tuning(t);
             }
         });
     }
@@ -170,6 +186,13 @@ bool VoiceDaemon::start() {
             std::printf("[PS5Buddy][WebCall] PS5 TV speaker during call: %s\n", enabled ? "ON" : "OFF (private)");
             std::fflush(stdout);
         };
+        wcbs.on_reset_session = [this]() {
+            if (backend_) {
+                std::printf("[PS5Buddy][WebCall] User requested fresh Haru-4B dialogue session\n");
+                std::fflush(stdout);
+                backend_->reset_session();
+            }
+        };
 
         if (!web_server_->start(wcfg, std::move(wcbs))) {
             std::printf("[PS5Buddy][WebCall] WARN: Failed to start browser phone call server\n");
@@ -192,6 +215,7 @@ void VoiceDaemon::stop() {
     if (model_mgr_) {
         model_mgr_->set_reload_callback(nullptr);
         model_mgr_->set_language_callback(nullptr);
+        model_mgr_->set_tuning_callback(nullptr);
     }
     if (worker_thread_.joinable()) {
         worker_thread_.join();
@@ -305,6 +329,7 @@ void VoiceDaemon::on_backend_audio(const int16_t* pcm24k_mono, size_t sample_cou
     last_ai_rms_.store(rms, std::memory_order_relaxed);
     if (rms > 0.004f) {
         ai_speaking_.store(true, std::memory_order_relaxed);
+        last_ai_speech_ms_.store(steady_now_ms(), std::memory_order_relaxed);
     }
 
     if (web_server_ && web_call_active_.load(std::memory_order_relaxed)) {
@@ -488,16 +513,23 @@ void VoiceDaemon::worker_loop() {
         // 3. Emit complete 7.5 Hz frames (3200 samples = 133.3 ms) to the active Haru-4B backend
         while (haru_accum.size() >= kHaruFrameSamples) {
             const bool is_muted = muted_.load(std::memory_order_relaxed);
+            const uint64_t now_ms = steady_now_ms();
+            const uint64_t last_ai_ms = last_ai_speech_ms_.load(std::memory_order_relaxed);
+            // Hold echo-guard for 350 ms after last AI speech frame to cover phone speaker playout latency
+            const bool ai_echo_guard =
+                ai_speaking_.load(std::memory_order_relaxed) ||
+                (last_ai_ms > 0 && now_ms >= last_ai_ms && (now_ms - last_ai_ms) < 350);
             const VadResult vr = is_muted
                 ? VadResult{}
-                : vad_.process(haru_accum.data(), kHaruFrameSamples, ai_speaking_.load(std::memory_order_relaxed));
+                : vad_.process(haru_accum.data(), kHaruFrameSamples, ai_echo_guard);
             last_mic_rms_.store(vr.rms, std::memory_order_relaxed);
 
             if (vr.speech_active) {
                 vad_active_frames_.fetch_add(1, std::memory_order_relaxed);
             }
 
-            const bool send_silence = is_muted || (cfg_.gate_silence_when_idle && !vr.speech_active);
+            const bool gate_idle = gate_silence_when_idle_.load(std::memory_order_relaxed);
+            const bool send_silence = is_muted || (gate_idle && !vr.speech_active);
             const int16_t* tx_ptr = send_silence ? silence_frame.data() : haru_accum.data();
 
             if (backend_ && backend_->push_audio_frame(tx_ptr, kHaruFrameSamples, vr.speech_active)) {
@@ -565,7 +597,7 @@ void VoiceDaemon::worker_loop() {
                                          : (backend_ ? backend_->name() : "PS5Buddy");
                     hs.mic_rms = cur_mic;
                     hs.ai_rms = cur_ai;
-                    hs.mic_voice = (!cur_muted && cur_mic >= cfg_.vad_energy_threshold);
+                    hs.mic_voice = (!cur_muted && cur_mic >= vad_energy_threshold_.load(std::memory_order_relaxed));
                     hs.ai_speaking = (cur_ai > 0.004f);
                     hs.muted = cur_muted;
                     hs.phone_call_active = web_call_active_.load(std::memory_order_relaxed);
@@ -634,7 +666,7 @@ void VoiceDaemon::worker_loop() {
                             static_cast<unsigned long long>(frames_sent_.load(std::memory_order_relaxed)),
                             static_cast<unsigned long long>(frames_received_.load(std::memory_order_relaxed)),
                             m_rms,
-                            muted_.load() ? " (MUTED)" : (m_rms >= cfg_.vad_energy_threshold ? " (VOICE)" : ""),
+                            muted_.load() ? " (MUTED)" : (m_rms >= vad_energy_threshold_.load(std::memory_order_relaxed) ? " (VOICE)" : ""),
                             a_rms,
                             a_rms > 0.004f ? " (SPEAKING)" : "",
                             static_cast<double>(last_rss_bytes_.load(std::memory_order_relaxed)) / (1024.0 * 1024.0));

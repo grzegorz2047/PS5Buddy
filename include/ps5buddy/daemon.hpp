@@ -95,7 +95,10 @@ private:
     std::atomic<bool> playback_primed_{false};
     std::atomic<bool> web_call_active_{false};
     std::atomic<bool> web_tv_audio_{false};
+    std::atomic<bool> gate_silence_when_idle_{true};
+    std::atomic<float> vad_energy_threshold_{0.015f};
     std::atomic<uint64_t> last_web_audio_ms_{0};
+    std::atomic<uint64_t> last_ai_speech_ms_{0};
     int playback_empty_streak_ = 0;
     int16_t last_play_sample_ = 0;
     std::atomic<BackendState> backend_state_{BackendState::Disconnected};

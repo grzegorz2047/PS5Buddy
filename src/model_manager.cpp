@@ -5,6 +5,7 @@
 #include <atomic>
 #include <cctype>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -79,6 +80,27 @@ std::string trim(const std::string& s) {
     size_t b = s.size();
     while (b > a && std::isspace(static_cast<unsigned char>(s[b - 1]))) --b;
     return s.substr(a, b - a);
+}
+
+std::string sanitize_single_line(const std::string& raw, size_t max_len = 360) {
+    std::string out;
+    out.reserve(std::min(raw.size(), max_len));
+    for (unsigned char c : raw) {
+        if (c == '\r' || c == '\n' || c == '\t') {
+            if (!out.empty() && out.back() != ' ') out.push_back(' ');
+        } else if (c >= 0x20) {
+            out.push_back(static_cast<char>(c));
+        }
+        if (out.size() >= max_len) break;
+    }
+    return trim(out);
+}
+
+bool parse_bool_str(const std::string& v, bool fallback) {
+    const std::string l = to_lower(trim(v));
+    if (l == "1" || l == "true" || l == "yes" || l == "on") return true;
+    if (l == "0" || l == "false" || l == "no" || l == "off") return false;
+    return fallback;
 }
 
 std::string join_path(const std::string& dir, const std::string& name) {
@@ -344,9 +366,10 @@ struct ModelManager::Impl {
     mutable std::mutex mu;
     SlotState haru;
     SlotState asr;
-    std::string language = "en";
+    ModelTuningConfig tuning;
     ReloadCallback on_reload;
     LanguageCallback on_language;
+    TuningCallback on_tuning;
 
     SlotState& state_for(ModelSlot s) { return (s == ModelSlot::Haru) ? haru : asr; }
     const SlotState& state_for(ModelSlot s) const { return (s == ModelSlot::Haru) ? haru : asr; }
@@ -362,16 +385,59 @@ struct ModelManager::Impl {
             const std::string v = trim(line.substr(eq + 1));
             if (k == "haru_path") haru.custom_path = v;
             else if (k == "asr_path") asr.custom_path = v;
-            else if (k == "language" && ModelManager::is_supported_language(v)) language = to_lower(v);
+            else if (k == "language" && ModelManager::is_supported_language(v)) tuning.language = to_lower(v);
+            else if (k == "bot_name") tuning.bot_name = v;
+            else if (k == "bot_gender") tuning.bot_gender = to_lower(v);
+            else if (k == "other_name") tuning.other_name = v;
+            else if (k == "relationship") tuning.relationship = v;
+            else if (k == "situation") tuning.situation = v;
+            else if (k == "persona_prompt") tuning.persona_prompt = v;
+            else if (k == "backchannel") tuning.backchannel = to_lower(v);
+            else if (k == "temperature") tuning.temperature = std::strtod(v.c_str(), nullptr);
+            else if (k == "top_k") tuning.top_k = std::atoi(v.c_str());
+            else if (k == "top_p") tuning.top_p = std::strtod(v.c_str(), nullptr);
+            else if (k == "guidance_scale") tuning.guidance_scale = std::strtod(v.c_str(), nullptr);
+            else if (k == "eop_bias") tuning.eop_bias = std::strtod(v.c_str(), nullptr);
+            else if (k == "seed") tuning.seed = std::strtoll(v.c_str(), nullptr, 10);
+            else if (k == "max_seconds") tuning.max_seconds = std::atoi(v.c_str());
+            else if (k == "speak_first") tuning.speak_first = parse_bool_str(v, tuning.speak_first);
+            else if (k == "voice_path") tuning.voice_path = v;
+            else if (k == "idle_reset_seconds") tuning.idle_reset_seconds = std::atoi(v.c_str());
+            else if (k == "gate_silence_when_idle") tuning.gate_silence_when_idle = parse_bool_str(v, tuning.gate_silence_when_idle);
+            else if (k == "vad_energy_threshold") tuning.vad_energy_threshold = static_cast<float>(std::strtod(v.c_str(), nullptr));
+            else if (k == "vad_barge_in_multiplier") tuning.vad_barge_in_multiplier = static_cast<float>(std::strtod(v.c_str(), nullptr));
+            else if (k == "mic_agc_max_gain") tuning.mic_agc_max_gain = static_cast<float>(std::strtod(v.c_str(), nullptr));
         }
+        tuning = ModelManager::sanitize_tuning(tuning);
     }
 
     void save_config_locked() const {
         std::ofstream f(config_path, std::ios::trunc);
         if (!f.good()) return;
-        if (!haru.custom_path.empty()) f << "haru_path=" << haru.custom_path << "\n";
-        if (!asr.custom_path.empty()) f << "asr_path=" << asr.custom_path << "\n";
-        if (!language.empty()) f << "language=" << language << "\n";
+        if (!haru.custom_path.empty()) f << "haru_path=" << sanitize_single_line(haru.custom_path, 512) << "\n";
+        if (!asr.custom_path.empty()) f << "asr_path=" << sanitize_single_line(asr.custom_path, 512) << "\n";
+        f << "language=" << tuning.language << "\n";
+        f << "bot_name=" << sanitize_single_line(tuning.bot_name, 64) << "\n";
+        f << "bot_gender=" << tuning.bot_gender << "\n";
+        f << "other_name=" << sanitize_single_line(tuning.other_name, 64) << "\n";
+        f << "relationship=" << sanitize_single_line(tuning.relationship, 128) << "\n";
+        f << "situation=" << sanitize_single_line(tuning.situation, 256) << "\n";
+        f << "persona_prompt=" << sanitize_single_line(tuning.persona_prompt, 360) << "\n";
+        f << "backchannel=" << tuning.backchannel << "\n";
+        f << "temperature=" << tuning.temperature << "\n";
+        f << "top_k=" << tuning.top_k << "\n";
+        f << "top_p=" << tuning.top_p << "\n";
+        f << "guidance_scale=" << tuning.guidance_scale << "\n";
+        f << "eop_bias=" << tuning.eop_bias << "\n";
+        f << "seed=" << tuning.seed << "\n";
+        f << "max_seconds=" << tuning.max_seconds << "\n";
+        f << "speak_first=" << (tuning.speak_first ? "1" : "0") << "\n";
+        if (!tuning.voice_path.empty()) f << "voice_path=" << sanitize_single_line(tuning.voice_path, 512) << "\n";
+        f << "idle_reset_seconds=" << tuning.idle_reset_seconds << "\n";
+        f << "gate_silence_when_idle=" << (tuning.gate_silence_when_idle ? "1" : "0") << "\n";
+        f << "vad_energy_threshold=" << tuning.vad_energy_threshold << "\n";
+        f << "vad_barge_in_multiplier=" << tuning.vad_barge_in_multiplier << "\n";
+        f << "mic_agc_max_gain=" << tuning.mic_agc_max_gain << "\n";
     }
 
     std::vector<std::string> search_dirs() const {
@@ -827,6 +893,14 @@ struct ModelManager::Impl {
 };
 
 ModelManager::ModelManager(std::string storage_dir, std::string default_language)
+    : ModelManager(std::move(storage_dir), [&]() {
+          ModelTuningConfig def{};
+          const std::string norm = to_lower(trim(default_language));
+          if (is_supported_language(norm)) def.language = norm;
+          return def;
+      }()) {}
+
+ModelManager::ModelManager(std::string storage_dir, const ModelTuningConfig& default_tuning)
     : impl_(std::make_unique<Impl>()) {
     if (storage_dir.empty()) {
         storage_dir = exe_directory();
@@ -839,8 +913,7 @@ ModelManager::ModelManager(std::string storage_dir, std::string default_language
     impl_->config_path = join_path(storage_dir, "models.cfg");
     impl_->haru.slot = ModelSlot::Haru;
     impl_->asr.slot = ModelSlot::Asr;
-    const std::string norm_def = to_lower(trim(default_language));
-    impl_->language = is_supported_language(norm_def) ? norm_def : "en";
+    impl_->tuning = sanitize_tuning(default_tuning);
     impl_->load_config();
 }
 
@@ -861,9 +934,14 @@ void ModelManager::set_language_callback(LanguageCallback cb) {
     impl_->on_language = std::move(cb);
 }
 
+void ModelManager::set_tuning_callback(TuningCallback cb) {
+    std::lock_guard<std::mutex> lk(impl_->mu);
+    impl_->on_tuning = std::move(cb);
+}
+
 const std::vector<LanguageOption>& ModelManager::supported_languages() {
     static const std::vector<LanguageOption> kLangs = {
-        {"auto", "Auto (wykryj automatycznie)"},
+        {"auto", "Auto (wykryj — bez karty postaci)"},
         {"en",   "English (Angielski)"},
         {"de",   "Deutsch (Niemiecki)"},
         {"es",   "Espanol (Hiszpanski)"},
@@ -885,9 +963,80 @@ bool ModelManager::is_supported_language(const std::string& lang_code) {
     return false;
 }
 
+ModelTuningConfig ModelManager::sanitize_tuning(ModelTuningConfig t) {
+    const std::string lang = to_lower(trim(t.language));
+    t.language = is_supported_language(lang) ? lang : "en";
+
+    t.bot_name = sanitize_single_line(t.bot_name, 64);
+    if (t.bot_name.empty()) t.bot_name = "Alex";
+
+    const std::string g = to_lower(trim(t.bot_gender));
+    t.bot_gender = (g == "female") ? "female" : "male";
+
+    t.other_name = sanitize_single_line(t.other_name, 64);
+    t.relationship = sanitize_single_line(t.relationship, 128);
+    t.situation = sanitize_single_line(t.situation, 256);
+    t.persona_prompt = sanitize_single_line(t.persona_prompt, 360);
+
+    const std::string bc = to_lower(trim(t.backchannel));
+    if (bc == "low" || bc == "mid" || bc == "high") t.backchannel = bc;
+    else t.backchannel = "low";
+
+    if (!std::isfinite(t.temperature)) t.temperature = 0.60;
+    t.temperature = std::clamp(t.temperature, 0.0, 1.50);
+
+    t.top_k = std::clamp(t.top_k, 0, 100);
+
+    if (!std::isfinite(t.top_p)) t.top_p = 0.92;
+    t.top_p = std::clamp(t.top_p, 0.05, 1.0);
+
+    if (!std::isfinite(t.guidance_scale)) t.guidance_scale = 1.70;
+    t.guidance_scale = std::clamp(t.guidance_scale, 1.0, 2.0);
+
+    if (!std::isfinite(t.eop_bias)) t.eop_bias = 0.0;
+    t.eop_bias = std::clamp(t.eop_bias, -3.0, 3.0);
+
+    if (t.seed < 0) t.seed = -1;
+    else if (t.seed > 9007199254740991LL) t.seed = 9007199254740991LL; // 2^53 - 1
+
+    t.max_seconds = std::clamp(t.max_seconds, 60, 1800);
+
+    if (t.idle_reset_seconds <= 0) t.idle_reset_seconds = 0;
+    else t.idle_reset_seconds = std::clamp(t.idle_reset_seconds, 30, 600);
+
+    if (!std::isfinite(t.vad_energy_threshold)) t.vad_energy_threshold = 0.015f;
+    t.vad_energy_threshold = std::clamp(t.vad_energy_threshold, 0.003f, 0.100f);
+
+    if (!std::isfinite(t.vad_barge_in_multiplier)) t.vad_barge_in_multiplier = 2.5f;
+    t.vad_barge_in_multiplier = std::clamp(t.vad_barge_in_multiplier, 1.0f, 4.5f);
+
+    if (!std::isfinite(t.mic_agc_max_gain)) t.mic_agc_max_gain = 2.5f;
+    t.mic_agc_max_gain = std::clamp(t.mic_agc_max_gain, 1.0f, 6.5f);
+
+    t.voice_path = sanitize_single_line(t.voice_path, 512);
+    return t;
+}
+
+bool ModelManager::is_valid_voice_file(const std::string& path, uint64_t* out_size) {
+    if (path.empty()) return false;
+    std::ifstream f(path, std::ios::binary | std::ios::ate);
+    if (!f.good()) return false;
+    const std::streamoff sz = f.tellg();
+    if (sz < 44) return false;
+    f.seekg(0, std::ios::beg);
+    char hdr[12] = {};
+    f.read(hdr, 12);
+    if (!f.good()) return false;
+    const bool is_wav = (std::memcmp(hdr, "RIFF", 4) == 0 && std::memcmp(hdr + 8, "WAVE", 4) == 0);
+    const bool is_gguf = (std::memcmp(hdr, "GGUF", 4) == 0);
+    if (!is_wav && !is_gguf) return false;
+    if (out_size) *out_size = static_cast<uint64_t>(sz);
+    return true;
+}
+
 std::string ModelManager::language() const {
     std::lock_guard<std::mutex> lk(impl_->mu);
-    return impl_->language;
+    return impl_->tuning.language;
 }
 
 bool ModelManager::set_language(const std::string& lang_code, std::string& message_out) {
@@ -903,18 +1052,244 @@ bool ModelManager::set_language(const std::string& lang_code, std::string& messa
         message_out = "Nieobslugiwany jezyk modelu: " + lang_code + " (dostepne: auto, en, de, es, fr, ja, ko, pt, ru, zh)";
         return false;
     }
-    LanguageCallback cb;
+    LanguageCallback lcb;
+    TuningCallback tcb;
+    ModelTuningConfig snap;
     {
         std::lock_guard<std::mutex> lk(impl_->mu);
-        impl_->language = low;
+        impl_->tuning.language = low;
         impl_->save_config_locked();
-        cb = impl_->on_language;
+        snap = impl_->tuning;
+        lcb = impl_->on_language;
+        tcb = impl_->on_tuning;
     }
     std::printf("[PS5Buddy][Models] Active model language set to '%s' (%s)\n", low.c_str(), label.c_str());
     std::fflush(stdout);
-    if (cb) cb(low);
+    if (tcb) tcb(snap);
+    else if (lcb) lcb(low);
     message_out = "Zmieniono jezyk modelu na: " + label;
     return true;
+}
+
+ModelTuningConfig ModelManager::tuning() const {
+    std::lock_guard<std::mutex> lk(impl_->mu);
+    return impl_->tuning;
+}
+
+bool ModelManager::set_tuning(const ModelTuningConfig& next, std::string& message_out) {
+    ModelTuningConfig clean = sanitize_tuning(next);
+    if (!clean.voice_path.empty()) {
+        const std::string tr = translate_ps5_path(clean.voice_path);
+        if (!is_valid_voice_file(tr)) {
+            message_out = "Nie znaleziono poprawnego pliku glosu (.wav lub .voice.gguf): " + tr;
+            return false;
+        }
+        clean.voice_path = tr;
+    }
+
+    TuningCallback tcb;
+    {
+        std::lock_guard<std::mutex> lk(impl_->mu);
+        impl_->tuning = clean;
+        impl_->save_config_locked();
+        tcb = impl_->on_tuning;
+    }
+    std::printf("[PS5Buddy][Tuning] Saved: lang=%s name=%s gender=%s bc=%s temp=%.2f top_k=%d top_p=%.2f "
+                "guidance=%.2f eop=%.2f seed=%lld max_s=%d idle_rst=%d gate=%d vad=%.3f barge=%.2f agc=%.2f voice=%s\n",
+                clean.language.c_str(), clean.bot_name.c_str(), clean.bot_gender.c_str(),
+                clean.backchannel.c_str(), clean.temperature, clean.top_k, clean.top_p,
+                clean.guidance_scale, clean.eop_bias, static_cast<long long>(clean.seed),
+                clean.max_seconds, clean.idle_reset_seconds, clean.gate_silence_when_idle ? 1 : 0,
+                clean.vad_energy_threshold, clean.vad_barge_in_multiplier, clean.mic_agc_max_gain,
+                clean.voice_path.empty() ? "(default)" : clean.voice_path.c_str());
+    std::fflush(stdout);
+    if (tcb) tcb(clean);
+    message_out = "Zapisano ustawienia i zastosowano na PS5!";
+    return true;
+}
+
+bool ModelManager::apply_tuning_preset(const std::string& preset_id, std::string& message_out) {
+    const std::string p = to_lower(trim(preset_id));
+    ModelTuningConfig cur = tuning(); // Preserve user's language, name, persona, voice_path unless default
+    if (p == "default") {
+        cur = ModelTuningConfig{};
+    } else if (p == "stable") {
+        cur.backchannel = "low";
+        cur.temperature = 0.55;
+        cur.top_k = 20;
+        cur.top_p = 0.90;
+        cur.guidance_scale = 1.75;
+        cur.eop_bias = 0.0;
+        if (cur.seed < 0) cur.seed = 42;
+        cur.max_seconds = 600;
+        cur.speak_first = false;
+        cur.idle_reset_seconds = 0;
+        cur.gate_silence_when_idle = true;
+        cur.vad_energy_threshold = 0.015f;
+        cur.vad_barge_in_multiplier = 2.5f;
+        cur.mic_agc_max_gain = 2.5f;
+    } else if (p == "buddy") {
+        cur.backchannel = "mid";
+        cur.temperature = 0.70;
+        cur.top_k = 25;
+        cur.top_p = 0.95;
+        cur.guidance_scale = 1.60;
+        cur.eop_bias = 0.25;
+        if (cur.seed < 0) cur.seed = 42;
+        cur.max_seconds = 600;
+        cur.speak_first = false;
+        cur.idle_reset_seconds = 0;
+        cur.gate_silence_when_idle = true;
+        cur.vad_energy_threshold = 0.013f;
+        cur.vad_barge_in_multiplier = 2.3f;
+        cur.mic_agc_max_gain = 3.0f;
+    } else if (p == "listener") {
+        cur.backchannel = "low";
+        cur.temperature = 0.50;
+        cur.top_k = 18;
+        cur.top_p = 0.88;
+        cur.guidance_scale = 1.85;
+        cur.eop_bias = -0.45;
+        if (cur.seed < 0) cur.seed = 42;
+        cur.max_seconds = 900;
+        cur.speak_first = false;
+        cur.idle_reset_seconds = 0;
+        cur.gate_silence_when_idle = true;
+        cur.vad_energy_threshold = 0.020f;
+        cur.vad_barge_in_multiplier = 3.0f;
+        cur.mic_agc_max_gain = 2.0f;
+    } else if (p == "lively") {
+        cur.backchannel = "high";
+        cur.temperature = 0.85;
+        cur.top_k = 40;
+        cur.top_p = 0.98;
+        cur.guidance_scale = 1.50;
+        cur.eop_bias = 0.55;
+        cur.max_seconds = 600;
+        cur.speak_first = true;
+        cur.idle_reset_seconds = 0;
+        cur.gate_silence_when_idle = true;
+        cur.vad_energy_threshold = 0.012f;
+        cur.vad_barge_in_multiplier = 2.2f;
+        cur.mic_agc_max_gain = 3.5f;
+    } else {
+        message_out = "Nieznany profil strojenia: " + preset_id;
+        return false;
+    }
+    if (!set_tuning(cur, message_out)) return false;
+    message_out = "Zastosowano profil: " + p;
+    return true;
+}
+
+bool ModelManager::set_voice_path(const std::string& path_or_empty, std::string& message_out) {
+    const std::string cleaned = trim(path_or_empty);
+    if (cleaned.empty()) {
+        return clear_voice_reference(message_out);
+    }
+    const std::string resolved = translate_ps5_path(cleaned);
+    uint64_t sz = 0;
+    if (!is_valid_voice_file(resolved, &sz)) {
+        message_out = "Plik musi byc poprawnym .wav lub .voice.gguf: " + resolved;
+        return false;
+    }
+    ModelTuningConfig next = tuning();
+    next.voice_path = resolved;
+    next.voice_revision += 1;
+    if (!set_tuning(next, message_out)) return false;
+    message_out = "Zablokowano glos z pliku: " + to_ps5_display_path(resolved);
+    return true;
+}
+
+bool ModelManager::save_voice_reference_wav(const uint8_t* wav_data, size_t len, std::string& message_out) {
+    constexpr size_t kMaxWavBytes = 10u * 1024u * 1024u; // 10 MB (~3.5 min 24kHz mono WAV)
+    if (!wav_data || len < 44 || len > kMaxWavBytes ||
+        std::memcmp(wav_data, "RIFF", 4) != 0 || std::memcmp(wav_data + 8, "WAVE", 4) != 0) {
+        message_out = "Niepoprawny plik WAV (wymagany RIFF/WAVE, min. 3 s, maks. 10 MB).";
+        return false;
+    }
+    const std::string dst = join_path(impl_->storage_dir, "custom_voice.wav");
+    const std::string tmp = dst + ".tmp";
+    {
+        std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+        if (!out.good()) {
+            message_out = "Nie mozna zapisac pliku glosu na PS5: " + tmp;
+            return false;
+        }
+        out.write(reinterpret_cast<const char*>(wav_data), static_cast<std::streamsize>(len));
+        if (!out.good()) {
+            message_out = "Blad zapisu pliku glosu (sprawdz wolne miejsce na PS5).";
+            return false;
+        }
+    }
+    if (!replace_file_atomic(tmp, dst)) {
+        (void)std::remove(tmp.c_str());
+        message_out = "Nie udalo sie podmienic pliku glosu: " + dst;
+        return false;
+    }
+    ModelTuningConfig next = tuning();
+    next.voice_path = dst;
+    next.voice_revision += 1;
+    if (!set_tuning(next, message_out)) return false;
+    char mb[32];
+    std::snprintf(mb, sizeof(mb), "%.0f KB", static_cast<double>(len) / 1024.0);
+    message_out = std::string("Zapisano i zablokowano probke glosu (") + mb + ")!";
+    return true;
+}
+
+bool ModelManager::clear_voice_reference(std::string& message_out) {
+    ModelTuningConfig next = tuning();
+    next.voice_path.clear();
+    if (!set_tuning(next, message_out)) return false;
+    message_out = "Usunieto blokade glosu (wrocono do domyslnego glosu Haru-4B).";
+    return true;
+}
+
+std::string ModelManager::tuning_json() const {
+    const ModelTuningConfig t = tuning();
+    uint64_t voice_bytes = 0;
+    const bool voice_ok = !t.voice_path.empty() && is_valid_voice_file(t.voice_path, &voice_bytes);
+
+    std::ostringstream langs;
+    langs << "[";
+    const auto& supported = supported_languages();
+    for (size_t i = 0; i < supported.size(); ++i) {
+        if (i > 0) langs << ",";
+        langs << "{\"code\":\"" << supported[i].code
+              << "\",\"label\":\"" << WebCallServer::json_escape(supported[i].label) << "\"}";
+    }
+    langs << "]";
+
+    char nums[512];
+    std::snprintf(nums, sizeof(nums),
+                  "\"temperature\":%.2f,\"top_k\":%d,\"top_p\":%.2f,"
+                  "\"guidance_scale\":%.2f,\"eop_bias\":%.2f,\"seed\":%lld,"
+                  "\"max_seconds\":%d,\"speak_first\":%s,"
+                  "\"idle_reset_seconds\":%d,\"gate_silence_when_idle\":%s,"
+                  "\"vad_energy_threshold\":%.4f,\"vad_barge_in_multiplier\":%.2f,"
+                  "\"mic_agc_max_gain\":%.2f,\"voice_active\":%s,\"voice_kb\":%.0f",
+                  t.temperature, t.top_k, t.top_p,
+                  t.guidance_scale, t.eop_bias, static_cast<long long>(t.seed),
+                  t.max_seconds, t.speak_first ? "true" : "false",
+                  t.idle_reset_seconds, t.gate_silence_when_idle ? "true" : "false",
+                  static_cast<double>(t.vad_energy_threshold),
+                  static_cast<double>(t.vad_barge_in_multiplier),
+                  static_cast<double>(t.mic_agc_max_gain),
+                  voice_ok ? "true" : "false",
+                  static_cast<double>(voice_bytes) / 1024.0);
+
+    std::ostringstream oss;
+    oss << "{\"language\":\"" << WebCallServer::json_escape(t.language)
+        << "\",\"bot_name\":\"" << WebCallServer::json_escape(t.bot_name)
+        << "\",\"bot_gender\":\"" << WebCallServer::json_escape(t.bot_gender)
+        << "\",\"other_name\":\"" << WebCallServer::json_escape(t.other_name)
+        << "\",\"relationship\":\"" << WebCallServer::json_escape(t.relationship)
+        << "\",\"situation\":\"" << WebCallServer::json_escape(t.situation)
+        << "\",\"persona_prompt\":\"" << WebCallServer::json_escape(t.persona_prompt)
+        << "\",\"backchannel\":\"" << WebCallServer::json_escape(t.backchannel)
+        << "\",\"voice_path\":\"" << WebCallServer::json_escape(to_ps5_display_path(t.voice_path))
+        << "\"," << nums
+        << ",\"supported_languages\":" << langs.str() << "}";
+    return oss.str();
 }
 
 void ModelManager::set_loaded_state(ModelSlot slot, bool loaded, const std::string& active_path) {

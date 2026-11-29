@@ -25,6 +25,37 @@ enum class WsFramingMode {
     JsonBase64,  // JSON text frames carrying base64-encoded PCM16 chunks
 };
 
+struct ModelTuningConfig {
+    // Character card & conversation language (Haru-4B)
+    std::string language = "en";
+    std::string bot_name = "Alex";
+    std::string bot_gender = "male";     // "male" or "female"
+    std::string other_name = "";         // User's name (optional)
+    std::string relationship = "";       // Relationship between AI & user (optional)
+    std::string situation = "Having a friendly voice phone call while gaming.";
+    std::string persona_prompt = "A friendly, calm gaming buddy who speaks clear, short, natural sentences and waits for the user to finish talking.";
+    std::string backchannel = "low";     // "low", "mid", "high"
+
+    // Sampling, voice stability & context length (Haru-4B)
+    double  temperature = 0.60;          // [0.0 .. 1.5]
+    int     top_k = 25;                  // [0 .. 100]
+    double  top_p = 0.92;                // [0.05 .. 1.0]
+    double  guidance_scale = 1.70;       // [1.0 .. 2.0] higher = tighter voice/timbre adherence
+    double  eop_bias = 0.0;              // [-3.0 .. +3.0] 0.0 official default; lower = less self-talk/interruptions
+    int64_t seed = 42;                   // -1 = random per session, >= 0 = fixed seed for voice stability
+    int     max_seconds = 600;           // [60 .. 1800] 10 min (~290 MB KV-cache on PS5's 12 GB GPU)
+    bool    speak_first = false;
+    std::string voice_path = "";         // Optional .wav or .voice.gguf reference voice to lock speaker timbre
+    uint64_t voice_revision = 0;         // Bumped when voice file is replaced on disk (not persisted)
+
+    // Anti-self-talk, context retention & mic/VAD pipeline
+    int   idle_reset_seconds = 0;        // 0 = disabled (never silently wipe context), or [30 .. 600]
+    bool  gate_silence_when_idle = true; // Send clean -66 dB room-floor dither during silence/echo
+    float vad_energy_threshold = 0.015f; // [0.003 .. 0.100]
+    float vad_barge_in_multiplier = 2.5f;// [1.0 .. 4.5] raised threshold while AI speaks (echo guard)
+    float mic_agc_max_gain = 2.5f;       // [1.0 .. 6.5] caps mic boost so room noise isn't amplified into speech
+};
+
 struct DaemonConfig {
     BackendMode backend_mode = BackendMode::RemoteWs;
 
@@ -52,10 +83,11 @@ struct DaemonConfig {
     bool start_muted = false;
 
     // Continuous full-duplex VAD & barge-in settings
-    float vad_energy_threshold = 0.012f;   // Normalized RMS threshold [0.0 .. 1.0]
-    float vad_barge_in_multiplier = 2.2f;  // Raised threshold while AI is speaking (echo guard)
+    float vad_energy_threshold = 0.015f;   // Normalized RMS threshold [0.0 .. 1.0]
+    float vad_barge_in_multiplier = 2.5f;  // Raised threshold while AI is speaking (echo guard)
     int   vad_hangover_frames = 4;         // Keep active ~533 ms after speech stops
-    bool  gate_silence_when_idle = false;  // If true, transmit zeroed frames when VAD is inactive
+    bool  gate_silence_when_idle = true;   // Transmit clean -66 dB floor when VAD is inactive (prevents echo/self-talk)
+    float mic_agc_max_gain = 2.5f;         // Max automatic mic gain [1.0 .. 6.5]
 
     // Remote WebSocket backend (`speech serve haru-4b`)
     std::string remote_host = "127.0.0.1";
@@ -65,7 +97,7 @@ struct DaemonConfig {
     int reconnect_initial_ms = 500;
     int reconnect_max_ms = 8000;
 
-    // Local / Embedded `speech.cpp` backend (PC Vulkan or PS5 prospero-win RADV Vulkan 8160 MiB)
+    // Local / Embedded `speech.cpp` backend (PC Vulkan or PS5 prospero-win RADV Vulkan 12 GB)
     std::string speech_bin_path = "speech";
     std::string speech_lib_path = "speech.dll"; // Loaded dynamically in --mode embedded (next to exe or PATH)
     std::string model_path = "haru-4b:q4_k";
@@ -75,17 +107,75 @@ struct DaemonConfig {
     std::string language = "en";         // Haru-4B declared languages: auto, de, en, es, fr, ja, ko, pt, ru, zh
     std::string bot_name = "Alex";
     std::string bot_gender = "male";     // "male" or "female"
-    std::string backchannel = "mid";     // "low", "mid", "high"
+    std::string other_name = "";         // User's name in Haru-4B character card
+    std::string relationship = "";       // Relationship in Haru-4B character card
+    std::string backchannel = "low";     // "low", "mid", "high"
     std::string situation = "Having a friendly voice phone call while gaming.";
-    std::string persona_prompt = "A friendly, responsive gaming buddy who speaks clear, short, natural English sentences.";
-    double temperature = 0.65;           // Official Haru-4B Q8_0 sweet spot (0.45 made Q8_0 over-predict silence)
-    int    top_k = 25;
-    double guidance_scale = 1.5;
-    double eop_bias = 0.90;              // Positive bias makes Haru-4B start replying promptly after user speaks
-    int  max_seconds = 120;              // Bounds per-conversation VRAM/RAM cache growth in speech.cpp
-    bool speak_first = false;
+    std::string persona_prompt = "A friendly, calm gaming buddy who speaks clear, short, natural sentences and waits for the user to finish talking.";
+    double  temperature = 0.60;
+    int     top_k = 25;
+    double  top_p = 0.92;
+    double  guidance_scale = 1.70;
+    double  eop_bias = 0.0;              // Official Haru-4B default (0.0); positive replies faster, negative waits longer
+    int64_t seed = 42;                   // Fixed seed keeps speaker voice more consistent across sessions (-1 = random)
+    int     max_seconds = 600;           // 10 min conversation context (~0.3 GB KV-cache on PS5 12 GB GPU)
+    int     idle_reset_seconds = 0;      // 0 = disabled (never wipe context silently on silence)
+    bool    speak_first = false;
+    std::string voice_path;              // Optional .wav or .voice.gguf reference voice to anchor speaker identity
     bool prefer_vulkan = true;
     int  local_idle_unload_sec = 120; // Unload local model after inactivity to release RAM (0 = never)
+
+    ModelTuningConfig to_tuning() const {
+        ModelTuningConfig t{};
+        t.language = language;
+        t.bot_name = bot_name;
+        t.bot_gender = bot_gender;
+        t.other_name = other_name;
+        t.relationship = relationship;
+        t.situation = situation;
+        t.persona_prompt = persona_prompt;
+        t.backchannel = backchannel;
+        t.temperature = temperature;
+        t.top_k = top_k;
+        t.top_p = top_p;
+        t.guidance_scale = guidance_scale;
+        t.eop_bias = eop_bias;
+        t.seed = seed;
+        t.max_seconds = max_seconds;
+        t.speak_first = speak_first;
+        t.voice_path = voice_path;
+        t.idle_reset_seconds = idle_reset_seconds;
+        t.gate_silence_when_idle = gate_silence_when_idle;
+        t.vad_energy_threshold = vad_energy_threshold;
+        t.vad_barge_in_multiplier = vad_barge_in_multiplier;
+        t.mic_agc_max_gain = mic_agc_max_gain;
+        return t;
+    }
+
+    void apply_tuning(const ModelTuningConfig& t) {
+        language = t.language;
+        bot_name = t.bot_name;
+        bot_gender = t.bot_gender;
+        other_name = t.other_name;
+        relationship = t.relationship;
+        situation = t.situation;
+        persona_prompt = t.persona_prompt;
+        backchannel = t.backchannel;
+        temperature = t.temperature;
+        top_k = t.top_k;
+        top_p = t.top_p;
+        guidance_scale = t.guidance_scale;
+        eop_bias = t.eop_bias;
+        seed = t.seed;
+        max_seconds = t.max_seconds;
+        speak_first = t.speak_first;
+        voice_path = t.voice_path;
+        idle_reset_seconds = t.idle_reset_seconds;
+        gate_silence_when_idle = t.gate_silence_when_idle;
+        vad_energy_threshold = t.vad_energy_threshold;
+        vad_barge_in_multiplier = t.vad_barge_in_multiplier;
+        mic_agc_max_gain = t.mic_agc_max_gain;
+    }
 
     // Cascade mode (ASR -> Ollama LLM -> TTS): ideal for 6 GB VRAM & Polish language support
     std::string asr_host = "127.0.0.1";

@@ -37,9 +37,10 @@ struct WebCallCallbacks {
     std::function<void(const int16_t* pcm24k_mono, size_t samples)> on_phone_audio;
     // Triggered when a phone browser call starts or hangs up
     std::function<void(bool active, const std::string& peer_ip)> on_call_state;
-    // Triggered when the caller taps Mute or TV Speaker on the phone UI
+    // Triggered when the caller taps Mute, TV Speaker, or Reset Session on the phone UI
     std::function<void(bool muted)> on_mute_changed;
     std::function<void(bool tv_audio_enabled)> on_tv_audio_changed;
+    std::function<void()> on_reset_session;
 };
 
 // Zero-dependency embedded HTTP/HTTPS + RFC 6455 WebSocket server that turns any smartphone

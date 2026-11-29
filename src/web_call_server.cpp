@@ -813,6 +813,8 @@ struct WebCallServer::Impl {
         } else if (msg.find("\"tv_audio\"") != std::string::npos) {
             const bool enabled = (msg.find("true") != std::string::npos);
             if (cbs.on_tv_audio_changed) cbs.on_tv_audio_changed(enabled);
+        } else if (msg.find("\"reset_session\"") != std::string::npos) {
+            if (cbs.on_reset_session) cbs.on_reset_session();
         } else if (msg.find("\"ping\"") != std::string::npos) {
             std::lock_guard<std::mutex> lk(call_mu);
             if (active_call) {
@@ -1017,32 +1019,50 @@ struct WebCallServer::Impl {
             line_start = line_end + 2;
         }
 
-        auto read_post_body = [&]() -> std::string {
+        auto read_post_body_max = [&](size_t max_bytes, int timeout_sec) -> std::string {
             std::string body(leftover.begin(), leftover.end());
-            const size_t cap = std::min<size_t>(content_length, 65536);
-            const auto b_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+            const size_t cap = std::min<size_t>(content_length, max_bytes);
+            if (cap > body.capacity()) body.reserve(cap);
+            std::vector<uint8_t> big_buf(cap > 65536 ? 16384 : 2048);
+            const auto b_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(timeout_sec);
             while (running.load() && body.size() < cap && std::chrono::steady_clock::now() < b_deadline) {
-                const int n = st.read_some(chunk, std::min<size_t>(sizeof(chunk), cap - body.size()), 150);
+                const size_t want = std::min<size_t>(big_buf.size(), cap - body.size());
+                const int n = st.read_some(big_buf.data(), want, 200);
                 if (n < 0) break;
-                if (n > 0) body.append(reinterpret_cast<const char*>(chunk), static_cast<size_t>(n));
+                if (n > 0) body.append(reinterpret_cast<const char*>(big_buf.data()), static_cast<size_t>(n));
             }
             return body;
         };
+        auto read_post_body = [&]() -> std::string {
+            return read_post_body_max(65536, 3);
+        };
 
-        auto json_get_str = [](const std::string& body, const char* key) -> std::string {
+        auto json_val_pos = [](const std::string& body, const char* key) -> size_t {
             const std::string needle = std::string("\"") + key + "\"";
-            size_t p = body.find(needle);
-            if (p == std::string::npos) return {};
-            p = body.find(':', p + needle.size());
-            if (p == std::string::npos) return {};
-            p = body.find('"', p + 1);
-            if (p == std::string::npos) return {};
+            size_t pos = 0;
+            while ((pos = body.find(needle, pos)) != std::string::npos) {
+                size_t q = pos + needle.size();
+                while (q < body.size() && (body[q] == ' ' || body[q] == '\t' || body[q] == '\r' || body[q] == '\n')) ++q;
+                if (q < body.size() && body[q] == ':') {
+                    ++q;
+                    while (q < body.size() && (body[q] == ' ' || body[q] == '\t' || body[q] == '\r' || body[q] == '\n')) ++q;
+                    return q;
+                }
+                pos += needle.size();
+            }
+            return std::string::npos;
+        };
+
+        auto json_get_str_opt = [&](const std::string& body, const char* key, std::string& out) -> bool {
+            size_t p = json_val_pos(body, key);
+            if (p == std::string::npos || p >= body.size() || body[p] != '"') return false;
             ++p;
-            std::string out;
+            out.clear();
             while (p < body.size() && body[p] != '"') {
                 if (body[p] == '\\' && p + 1 < body.size()) {
                     ++p;
                     if (body[p] == 'n') out.push_back('\n');
+                    else if (body[p] == 'r') out.push_back('\r');
                     else if (body[p] == 't') out.push_back('\t');
                     else out.push_back(body[p]);
                 } else {
@@ -1050,7 +1070,33 @@ struct WebCallServer::Impl {
                 }
                 ++p;
             }
-            return out;
+            return true;
+        };
+
+        auto json_get_str = [&](const std::string& body, const char* key) -> std::string {
+            std::string v;
+            (void)json_get_str_opt(body, key, v);
+            return v;
+        };
+
+        auto json_get_num = [&](const std::string& body, const char* key, double& out) -> bool {
+            const size_t p = json_val_pos(body, key);
+            if (p == std::string::npos || p >= body.size()) return false;
+            const char c = body[p];
+            if (c != '-' && c != '+' && (c < '0' || c > '9')) return false;
+            char* endp = nullptr;
+            const double val = std::strtod(body.c_str() + p, &endp);
+            if (endp == body.c_str() + p) return false;
+            out = val;
+            return true;
+        };
+
+        auto json_get_bool = [&](const std::string& body, const char* key, bool& out) -> bool {
+            const size_t p = json_val_pos(body, key);
+            if (p == std::string::npos || p >= body.size()) return false;
+            if (body.compare(p, 4, "true") == 0) { out = true; return true; }
+            if (body.compare(p, 5, "false") == 0) { out = false; return true; }
+            return false;
         };
 
         if (method == "OPTIONS") {
@@ -1160,6 +1206,87 @@ struct WebCallServer::Impl {
                 const std::string j = std::string("{\"ok\":") + (ok ? "true" : "false") +
                                       ",\"language\":\"" + WebCallServer::json_escape(cfg.model_mgr->language()) +
                                       "\",\"message\":\"" + WebCallServer::json_escape(msg) + "\"}";
+                send_http_response(st, ok ? 200 : 400, ok ? "OK" : "Bad Request", "application/json; charset=utf-8", j, true);
+            }
+        } else if (method == "GET" && path == "/api/tuning") {
+            if (cfg.model_mgr) {
+                send_http_response(st, 200, "OK", "application/json; charset=utf-8", cfg.model_mgr->tuning_json(), true);
+            } else {
+                send_http_response(st, 503, "Service Unavailable", "application/json; charset=utf-8", "{\"error\":\"model manager disabled\"}", true);
+            }
+        } else if (method == "POST" && path == "/api/tuning") {
+            const std::string body = read_post_body();
+            if (!cfg.model_mgr) {
+                send_http_response(st, 503, "Service Unavailable", "application/json; charset=utf-8", "{\"ok\":false,\"message\":\"model manager disabled\"}", true);
+            } else {
+                std::string msg;
+                bool ok = false;
+                std::string preset;
+                if (json_get_str_opt(body, "preset", preset) && !preset.empty()) {
+                    ok = cfg.model_mgr->apply_tuning_preset(preset, msg);
+                } else {
+                    ModelTuningConfig next = cfg.model_mgr->tuning();
+                    std::string sv;
+                    double nv = 0.0;
+                    bool bv = false;
+                    if (json_get_str_opt(body, "language", sv)) next.language = sv;
+                    if (json_get_str_opt(body, "bot_name", sv)) next.bot_name = sv;
+                    if (json_get_str_opt(body, "bot_gender", sv)) next.bot_gender = sv;
+                    if (json_get_str_opt(body, "other_name", sv)) next.other_name = sv;
+                    if (json_get_str_opt(body, "relationship", sv)) next.relationship = sv;
+                    if (json_get_str_opt(body, "situation", sv)) next.situation = sv;
+                    if (json_get_str_opt(body, "persona_prompt", sv)) next.persona_prompt = sv;
+                    if (json_get_str_opt(body, "backchannel", sv)) next.backchannel = sv;
+                    if (json_get_str_opt(body, "voice_path", sv)) next.voice_path = sv;
+                    if (json_get_num(body, "temperature", nv)) next.temperature = nv;
+                    if (json_get_num(body, "top_k", nv)) next.top_k = static_cast<int>(nv);
+                    if (json_get_num(body, "top_p", nv)) next.top_p = nv;
+                    if (json_get_num(body, "guidance_scale", nv)) next.guidance_scale = nv;
+                    if (json_get_num(body, "eop_bias", nv)) next.eop_bias = nv;
+                    if (json_get_num(body, "seed", nv)) next.seed = static_cast<int64_t>(nv);
+                    if (json_get_num(body, "max_seconds", nv)) next.max_seconds = static_cast<int>(nv);
+                    if (json_get_bool(body, "speak_first", bv)) next.speak_first = bv;
+                    if (json_get_num(body, "idle_reset_seconds", nv)) next.idle_reset_seconds = static_cast<int>(nv);
+                    if (json_get_bool(body, "gate_silence_when_idle", bv)) next.gate_silence_when_idle = bv;
+                    if (json_get_num(body, "vad_energy_threshold", nv)) next.vad_energy_threshold = static_cast<float>(nv);
+                    if (json_get_num(body, "vad_barge_in_multiplier", nv)) next.vad_barge_in_multiplier = static_cast<float>(nv);
+                    if (json_get_num(body, "mic_agc_max_gain", nv)) next.mic_agc_max_gain = static_cast<float>(nv);
+                    ok = cfg.model_mgr->set_tuning(next, msg);
+                }
+                const std::string j = std::string("{\"ok\":") + (ok ? "true" : "false") +
+                                      ",\"message\":\"" + WebCallServer::json_escape(msg) +
+                                      "\",\"tuning\":" + cfg.model_mgr->tuning_json() + "}";
+                send_http_response(st, ok ? 200 : 400, ok ? "OK" : "Bad Request", "application/json; charset=utf-8", j, true);
+            }
+        } else if (method == "POST" && (path == "/api/tuning/reset" || path == "/api/tuning/reset_session")) {
+            if (cbs.on_reset_session) cbs.on_reset_session();
+            send_http_response(st, 200, "OK", "application/json; charset=utf-8",
+                               "{\"ok\":true,\"message\":\"Zresetowano kontekst rozmowy Haru-4B.\"}", true);
+        } else if (method == "POST" && path == "/api/tuning/voice") {
+            const std::string body = read_post_body_max(10u * 1024u * 1024u, 25);
+            if (!cfg.model_mgr) {
+                send_http_response(st, 503, "Service Unavailable", "application/json; charset=utf-8", "{\"ok\":false,\"message\":\"model manager disabled\"}", true);
+            } else {
+                std::string msg;
+                bool ok = false;
+                if (body.size() >= 44 && std::memcmp(body.data(), "RIFF", 4) == 0 &&
+                    std::memcmp(body.data() + 8, "WAVE", 4) == 0) {
+                    ok = cfg.model_mgr->save_voice_reference_wav(
+                        reinterpret_cast<const uint8_t*>(body.data()), body.size(), msg);
+                } else {
+                    bool do_clear = false;
+                    std::string vpath;
+                    if (json_get_bool(body, "clear", do_clear) && do_clear) {
+                        ok = cfg.model_mgr->clear_voice_reference(msg);
+                    } else if (json_get_str_opt(body, "path", vpath)) {
+                        ok = cfg.model_mgr->set_voice_path(vpath, msg);
+                    } else {
+                        msg = "Wyslij nagranie WAV lub sciezke pliku .wav / .voice.gguf.";
+                    }
+                }
+                const std::string j = std::string("{\"ok\":") + (ok ? "true" : "false") +
+                                      ",\"message\":\"" + WebCallServer::json_escape(msg) +
+                                      "\",\"tuning\":" + cfg.model_mgr->tuning_json() + "}";
                 send_http_response(st, ok ? 200 : 400, ok ? "OK" : "Bad Request", "application/json; charset=utf-8", j, true);
             }
         } else if (method == "GET" && path == "/favicon.ico") {
