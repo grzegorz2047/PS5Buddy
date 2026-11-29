@@ -30,6 +30,7 @@ add_library(ps5buddy_core STATIC
     src/backend_loopback.cpp
     src/hud_window.cpp
     src/qr_code.cpp
+    src/model_manager.cpp
     src/web_call_server.cpp
     src/daemon.cpp
 )

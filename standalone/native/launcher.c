@@ -1,0 +1,117 @@
+/* SPDX-License-Identifier: MIT */
+#include <stddef.h>
+#include <stdio.h>
+#include <string.h>
+#ifdef PS5BUDDY_WITH_SEED
+#include <errno.h>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
+
+/* Supplied by libSceSystemService.so. Returns only on failure. */
+int sceSystemServiceLoadExec(const char *path, char *const arguments[]);
+#ifdef PS5BUDDY_WITH_SEED
+#define STORAGE_PARENT "/data/homebrew"
+#define STORAGE_ROOT STORAGE_PARENT "/PPSA83602"
+#define SEED_ROOT "/app0/data-seed"
+#define PROFILE_INDEX "/profiles/profiles.lst"
+#define APP_EXE "/prefix/drive_c/PS5Buddy/ps5buddy.exe"
+
+int ps5buddy_prepare_storage(const char *source, const char *parent, const char *root, const char **step);
+int ps5buddy_sync_runtime(const char *source, const char *root, const char **step);
+
+static int file_ready(const char *path)
+{
+    int fd = open(path, O_RDONLY | O_NOFOLLOW);
+    if (fd < 0) return 0;
+    struct stat info;
+    int result = fstat(fd, &info);
+    int error = errno;
+    close(fd);
+    if (result == 0 && S_ISREG(info.st_mode)) return 1;
+    errno = result == 0 ? EINVAL : error;
+    return 0;
+}
+
+static void boot_log(const char *stage, int status)
+{
+    char line[128];
+    int length = snprintf(line, sizeof(line), "PS5Buddy %s status=%d\n", stage, status);
+    if (length <= 0 || (size_t)length >= sizeof(line)) return;
+    int fd = open(STORAGE_ROOT "/startup.log", O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW, 0644);
+    if (fd >= 0) {
+        (void)write(fd, line, (size_t)length);
+        close(fd);
+        return;
+    }
+    fputs(line, stderr);
+}
+#endif
+
+#if defined(__clang__) && defined(__ELF__)
+__attribute__((used))
+#endif
+static const char *const targets[] = { "/app0/runtime/pw_runner.bin", "exit" };
+
+int main(int argc, char **argv)
+{
+    char default_profile[] = "profile=ps5buddy-haru";
+    char default_cycle[] = "cycle=1";
+    char *arguments[] = { default_profile, default_cycle, NULL };
+    const char *target = targets[0];
+    char *const *target_arguments = arguments;
+
+    for (int i = 0; i < argc; ++i) {
+        if (!argv[i]) continue;
+        if (strcmp(argv[i], "launcher=1") == 0) {
+            target = targets[1];
+            target_arguments = NULL;
+            break;
+        }
+        if (strncmp(argv[i], "profile=", 8) == 0 && argv[i][8] != '\0') {
+            arguments[0] = argv[i];
+        } else if (strncmp(argv[i], "cycle=", 6) == 0 && argv[i][6] != '\0') {
+            arguments[1] = argv[i];
+        }
+    }
+
+#ifdef PS5BUDDY_WITH_SEED
+    if (target_arguments) {
+        boot_log("storage-start", (int)getuid());
+        if (!file_ready(STORAGE_ROOT PROFILE_INDEX) || !file_ready(STORAGE_ROOT APP_EXE)) {
+            const char *failed_step = "storage-seed";
+            if (ps5buddy_prepare_storage(SEED_ROOT, STORAGE_PARENT, STORAGE_ROOT, &failed_step) != 0) {
+                boot_log(failed_step, errno);
+                (void)sceSystemServiceLoadExec(targets[1], NULL);
+                return 1;
+            }
+            if (!file_ready(STORAGE_ROOT PROFILE_INDEX) || !file_ready(STORAGE_ROOT APP_EXE)) {
+                boot_log("app-seed-incomplete", errno);
+                (void)sceSystemServiceLoadExec(targets[1], NULL);
+                return 1;
+            }
+        } else {
+            const char *failed_step = "runtime-sync";
+            int synced = ps5buddy_sync_runtime(SEED_ROOT, STORAGE_ROOT, &failed_step);
+            if (synced < 0) {
+                if (errno == EPERM || errno == EACCES) {
+                    boot_log("runtime-sync-deferred", 0);
+                } else {
+                    boot_log(failed_step, errno);
+                }
+            } else if (synced > 0) {
+                boot_log("runtime-updated", 0);
+            }
+        }
+        boot_log("runner-start", 0);
+    }
+#endif
+
+    int result = sceSystemServiceLoadExec(target, target_arguments);
+#ifdef PS5BUDDY_WITH_SEED
+    boot_log("load-exec-returned", result);
+#endif
+    fprintf(stderr, "PS5Buddy: could not load %s (0x%08x)\n", target, (unsigned int)result);
+    return 1;
+}

@@ -1,9 +1,9 @@
 # PS5Buddy runtime flags loaded automatically by ps5buddy.exe (--args-file)
 --mode embedded
 --speech-lib C:\PS5Buddy\speech.dll
---model C:\PS5Buddy\Haru-4B.gguf
+--model auto
 --compute-device Vulkan0
---asr-model C:\PS5Buddy\Qwen3-ASR-0.6B.gguf
+--asr-model auto
 --asr-device cpu
 --mic-udp 24001
 --web-port 8765

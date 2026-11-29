@@ -1,0 +1,174 @@
+name: Standalone PS5 App (PPSA83602)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - CMakeLists.txt
+      - include/**
+      - src/**
+      - tests/**
+      - ps5/ps5buddy.args
+      - ps5/ps5buddy-haru.profile
+      - pins.env
+      - patches/**
+      - sce_sys/**
+      - standalone/**
+      - tools/**
+      - .github/workflows/standalone-ps5-app.yml
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      content_version:
+        description: "PS5 param.json contentVersion (NN.NNN.NNN)"
+        default: "01.000.001"
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: standalone-ps5-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  host-tests:
+    name: Standalone tests & prospero-win patches
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run standalone Python unit tests
+        run: python3 -m unittest standalone.test_standalone -v
+
+      - name: Verify sce_sys metadata & 512x512 icon0.png
+        run: |
+          python3 - <<'PY'
+          import json, re, struct
+          from pathlib import Path
+          param = json.loads(Path("sce_sys/param.json").read_text(encoding="utf-8-sig"))
+          assert param.get("titleId") == "PPSA83602", f"unexpected titleId: {param.get('titleId')}"
+          cv = param.get("contentVersion", "")
+          assert re.fullmatch(r"\d{2}\.\d{3}\.\d{3}", cv), f"invalid contentVersion: {cv!r}"
+          png = Path("sce_sys/icon0.png").read_bytes()
+          assert png.startswith(b"\x89PNG\r\n\x1a\n"), "sce_sys/icon0.png is not a PNG"
+          w, h = struct.unpack(">II", png[16:24])
+          assert (w, h) == (512, 512), f"expected 512x512 icon0.png, got {w}x{h}"
+          print(f"sce_sys OK: titleId={param['titleId']} contentVersion={cv} icon0={w}x{h}")
+          PY
+
+      - name: Syntax-check Python & shell scripts
+        run: |
+          python3 -m py_compile standalone/stage.py standalone/image.py standalone/test_standalone.py \
+            standalone/native/build_launcher.py standalone/native/build_prefix_seed.py standalone/native/build_runner.py
+          bash -n tools/apply-prospero-win.sh
+          bash -n tools/build-standalone-ffpkg.sh
+
+      - name: Verify patches/prospero-win & overlay apply cleanly and pass host tests
+        run: |
+          set -euo pipefail
+          . ./pins.env
+          tmp=$(mktemp -d)
+          git init -q "$tmp/pw"
+          git -C "$tmp/pw" fetch -q --depth 1 "$PROSPERO_WIN_REPO" "$PROSPERO_WIN_REV"
+          git -C "$tmp/pw" checkout -q FETCH_HEAD
+          bash tools/apply-prospero-win.sh "$tmp/pw"
+          (cd "$tmp/pw" && cc -std=c11 -O1 -Wall -Wextra -Werror tests/test_pw_wine_launch.c src/pw_wine_launch.c -o test_launch && ./test_launch)
+          rm -rf "$tmp"
+
+  build-ps5buddy:
+    name: Build ps5buddy.exe (Windows x64 /MT) & run C++ tests
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+
+      - name: Configure & build Release (MSVC static /MT)
+        shell: pwsh
+        run: |
+          cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+          cmake --build build --config Release --parallel
+
+      - name: Run C++ unit & integration tests (with OpenSSL 3 auto-TLS)
+        shell: pwsh
+        run: |
+          $env:PATH = "C:\Program Files\Git\mingw64\bin;$env:PATH"
+          .\build\Release\ps5buddy_tests.exe
+
+      - name: Stage Windows x64 runtime (ps5buddy.exe + OpenSSL 3 MinGW DLLs)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path out/runtime/licenses | Out-Null
+          Copy-Item build/Release/ps5buddy.exe out/runtime/ps5buddy.exe
+          $sslDir = "C:\Program Files\Git\mingw64\bin"
+          if (-not (Test-Path "$sslDir\libssl-3-x64.dll")) {
+            throw "Missing libssl-3-x64.dll in $sslDir"
+          }
+          Copy-Item "$sslDir\libssl-3-x64.dll" out/runtime/libssl-3-x64.dll
+          Copy-Item "$sslDir\libcrypto-3-x64.dll" out/runtime/libcrypto-3-x64.dll
+          $osslLic = "C:\Program Files\Git\mingw64\share\licenses\openssl\LICENSE.txt"
+          if (Test-Path $osslLic) {
+            Copy-Item $osslLic out/runtime/licenses/OpenSSL-Apache-2.0.txt
+          }
+          Get-ChildItem out/runtime -File | Format-Table Name, Length
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ps5buddy-win64-runtime
+          path: out/runtime
+          if-no-files-found: error
+
+  standalone-ps5-pkg:
+    name: Package Standalone PS5 App (PPSA83602.zip + PPSA83602.ffpkg)
+    needs: [host-tests, build-ps5buddy]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+
+      - name: Install PS5 cross-build & Wine prefix toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang-18 lld-18 llvm-18 \
+            mingw-w64 bison flex pkg-config zlib1g-dev \
+            wine64 wine zip unzip xz-utils
+
+      - name: Restore cached PS5 Wine server, prefix seed & speech.cpp archive
+        uses: actions/cache@v4
+        with:
+          path: .work/wine-cache
+          key: ps5buddy-wine-cache-v1-${{ hashFiles('pins.env', 'standalone/prospero-win-overlay/wine/**', 'patches/prospero-win/0001-*', 'standalone/native/build_prefix_seed.py') }}
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: ps5buddy-win64-runtime
+          path: .work/runtime-in
+
+      - name: Build PPSA83602.ffpkg (UFS2) & PPSA83602.zip (ProsperoStore)
+        run: |
+          set -euo pipefail
+          cv="${{ inputs.content_version || '01.000.001' }}"
+          bash tools/build-standalone-ffpkg.sh \
+            --runtime .work/runtime-in \
+            --content-version "$cv" \
+            --wine-cache .work/wine-cache \
+            --output dist/release/PPSA83602.ffpkg \
+            --zip-output dist/release/PPSA83602.zip
+          (cd dist/release && zip -6 PPSA83602.ffpkg.zip PPSA83602.ffpkg && rm -f PPSA83602.ffpkg)
+          (cd dist/release && sha256sum PPSA83602.zip PPSA83602.ffpkg.zip > SHA256SUMS.txt)
+          cat dist/release/SHA256SUMS.txt
+          ls -lh dist/release/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PS5Buddy-PPSA83602-standalone
+          path: dist/release/
+          if-no-files-found: error

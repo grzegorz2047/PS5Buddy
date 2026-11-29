@@ -10,6 +10,9 @@
 
 namespace ps5buddy {
 
+class ModelManager;
+enum class ModelSlot;
+
 enum class BackendState {
     Disconnected,
     Connecting,
@@ -46,6 +49,9 @@ public:
     // Resets the active dialogue KV-cache cleanly without reloading the model (~50 ms).
     // Called when a fresh browser phone call connects so Haru-4B greets and responds immediately.
     virtual void reset_session() {}
+    virtual void set_model_manager(ModelManager*) {}
+    virtual void reload_model(ModelSlot, const std::string&) {}
+    virtual void set_language(const std::string&) {}
 
     virtual BackendState state() const noexcept = 0;
     virtual double last_avg_ms() const noexcept { return 0.0; }

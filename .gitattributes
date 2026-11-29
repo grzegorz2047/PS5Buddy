@@ -1,0 +1,6 @@
+# Ensure shell scripts, git patches, pins, and PS5 configs always use LF line endings.
+*.sh text eol=lf
+*.patch text eol=lf
+pins.env text eol=lf
+*.profile text eol=lf
+*.args text eol=lf

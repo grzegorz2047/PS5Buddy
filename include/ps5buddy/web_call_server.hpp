@@ -10,12 +10,15 @@
 
 namespace ps5buddy {
 
+class ModelManager;
+
 struct WebCallConfig {
     uint16_t http_port = 0;         // Plain HTTP + WS port (e.g. 8765), 0 = disabled
     uint16_t https_port = 0;        // Native TLS HTTPS + WSS port (e.g. 8443), 0 = disabled
     std::string cert_path = "server.crt";
     std::string key_path  = "server.key";
     std::string bot_name  = "Haru-4B";
+    ModelManager* model_mgr = nullptr; // Optional built-in Model Manager API (/api/models*)
 };
 
 struct WebCallMetrics {

@@ -79,6 +79,23 @@ bool VoiceDaemon::start() {
     if (!backend_) {
         backend_ = create_backend(cfg_);
     }
+    if (!model_mgr_ && (cfg_.backend_mode == BackendMode::Embedded || cfg_.web_port > 0 || cfg_.web_tls_port > 0)) {
+        model_mgr_ = std::make_unique<ModelManager>(std::string{}, cfg_.language);
+        model_mgr_->set_reload_callback([this](ModelSlot slot, const std::string& path) {
+            if (backend_) {
+                backend_->reload_model(slot, path);
+            }
+        });
+        model_mgr_->set_language_callback([this](const std::string& lang) {
+            cfg_.language = lang;
+            if (backend_) {
+                backend_->set_language(lang);
+            }
+        });
+    }
+    if (backend_ && model_mgr_) {
+        backend_->set_model_manager(model_mgr_.get());
+    }
 
     capture_ring_.clear();
     playback_ring_.clear();
@@ -142,6 +159,7 @@ bool VoiceDaemon::start() {
         wcfg.cert_path = cfg_.web_cert_path;
         wcfg.key_path = cfg_.web_key_path;
         wcfg.bot_name = (cfg_.backend_mode == BackendMode::Cascade) ? "PS5Buddy" : "Haru-4B";
+        wcfg.model_mgr = model_mgr_.get();
 
         WebCallCallbacks wcbs{};
         wcbs.on_phone_audio = [this](const int16_t* pcm, size_t n) { on_web_phone_audio(pcm, n); };
@@ -170,6 +188,10 @@ void VoiceDaemon::stop() {
     if (web_server_) {
         web_server_->stop();
         web_server_.reset();
+    }
+    if (model_mgr_) {
+        model_mgr_->set_reload_callback(nullptr);
+        model_mgr_->set_language_callback(nullptr);
     }
     if (worker_thread_.joinable()) {
         worker_thread_.join();
@@ -557,6 +579,32 @@ void VoiceDaemon::worker_loop() {
                     hs.rss_mb = static_cast<double>(last_rss_bytes_.load(std::memory_order_relaxed)) / (1024.0 * 1024.0);
                     hs.avg_ms_per_frame = cur_avg_ms;
                     hud_->update_metrics(hs);
+
+                    if (model_mgr_) {
+                        const auto hm = model_mgr_->status(ModelSlot::Haru);
+                        const auto am = model_mgr_->status(ModelSlot::Asr);
+                        if (hm.downloading) {
+                            char dbuf[160];
+                            std::snprintf(dbuf, sizeof(dbuf),
+                                          "Pobieranie Haru-4B: %.1f%% (%.1f / %.0f MB · %.1f MB/s)",
+                                          hm.download_pct,
+                                          static_cast<double>(hm.download_bytes) / (1024.0 * 1024.0),
+                                          static_cast<double>(hm.download_total) / (1024.0 * 1024.0),
+                                          hm.speed_mbps);
+                            hud_->set_status_line(dbuf);
+                        } else if (am.downloading) {
+                            char dbuf[160];
+                            std::snprintf(dbuf, sizeof(dbuf),
+                                          "Pobieranie Qwen3-ASR: %.1f%% (%.1f / %.0f MB · %.1f MB/s)",
+                                          am.download_pct,
+                                          static_cast<double>(am.download_bytes) / (1024.0 * 1024.0),
+                                          static_cast<double>(am.download_total) / (1024.0 * 1024.0),
+                                          am.speed_mbps);
+                            hud_->set_status_line(dbuf);
+                        } else if (!hm.installed && cur_st == BackendState::Connecting) {
+                            hud_->set_status_line("Brak modelu Haru-4B.gguf — zeskanuj kod QR obok -> zakladka Modele (pobierz z internetu lub wskaz sciezke FTP)!");
+                        }
+                    }
                 }
 
                 if (web_server_) {

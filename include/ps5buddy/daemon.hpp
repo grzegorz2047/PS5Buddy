@@ -5,6 +5,7 @@
 #include "ps5buddy/config.hpp"
 #include "ps5buddy/dualsense_hid.hpp"
 #include "ps5buddy/hud_window.hpp"
+#include "ps5buddy/model_manager.hpp"
 #include "ps5buddy/resampler.hpp"
 #include "ps5buddy/ring_buffer.hpp"
 #include "ps5buddy/vad.hpp"
@@ -72,6 +73,7 @@ private:
     void sync_dualsense_led();
 
     DaemonConfig cfg_;
+    std::unique_ptr<ModelManager> model_mgr_;
     std::unique_ptr<IAudioDevice> audio_;
     std::unique_ptr<IDialogueBackend> backend_;
     std::unique_ptr<WebCallServer> web_server_;

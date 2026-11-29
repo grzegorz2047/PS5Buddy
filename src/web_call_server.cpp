@@ -1,4 +1,5 @@
 #include "ps5buddy/web_call_server.hpp"
+#include "ps5buddy/model_manager.hpp"
 #include "ps5buddy/qr_code.hpp"
 #include "ps5buddy/ws_client.hpp"
 #include "web_call_ui.hpp"
@@ -221,14 +222,209 @@ struct DynOpenSsl {
 
     ~DynOpenSsl() { unload(); }
 
-    bool load(const std::string& cert_path, const std::string& key_path, std::string& err_out) {
-        unload();
-        const std::string cert = resolve_asset_path(cert_path);
-        const std::string key  = resolve_asset_path(key_path);
-        if (!file_exists(cert) || !file_exists(key)) {
-            err_out = "missing cert/key (" + cert + ", " + key + ")";
+    // Generates (or refreshes when LAN IP changes) an Apple-iOS-compliant ECDSA P-256 Local CA
+    // (ps5buddy-ca.crt + DER ca.cer) and leaf server.crt/server.key directly via libcrypto-3-x64.dll!
+    bool ensure_lan_certs(const std::string& lan_ip, const std::string& cert_out, const std::string& key_out) {
+        if (!crypto_lib) return false;
+        std::string dir;
+        const size_t sl = cert_out.find_last_of("\\/");
+        if (sl != std::string::npos) dir = cert_out.substr(0, sl + 1);
+        else dir = get_exe_dir();
+
+        const std::string ca_crt_p = dir + "ps5buddy-ca.crt";
+        const std::string ca_key_p = dir + "ps5buddy-ca.key";
+        const std::string ca_der_p = dir + "ca.cer";
+        const std::string ip_tag_p = dir + "cert_ip.txt";
+
+        // Skip minting if cert/key/ca.cer exist and match the current LAN IP (or if user provided static certs & no ip_tag yet)
+        if (file_exists(cert_out) && file_exists(key_out) && file_exists(ca_der_p)) {
+            std::ifstream ipf(ip_tag_p);
+            std::string saved_ip;
+            if (ipf.good()) std::getline(ipf, saved_ip);
+            saved_ip = trim_copy(saved_ip);
+            if (saved_ip.empty() || saved_ip == lan_ip) {
+                return true;
+            }
+            std::printf("[PS5Buddy][TLS] Console LAN IP changed (%s -> %s); regenerating leaf cert...\n",
+                        saved_ip.c_str(), lan_ip.c_str());
+        } else {
+            std::printf("[PS5Buddy][TLS] Auto-generating Apple-iOS CA + LAN cert for %s ...\n", lan_ip.c_str());
+        }
+
+#if defined(_WIN32)
+        auto csym = [&](const char* name) -> void* {
+            return crypto_lib ? reinterpret_cast<void*>(GetProcAddress(crypto_lib, name)) : nullptr;
+        };
+#else
+        auto csym = [&](const char* name) -> void* {
+            return crypto_lib ? dlsym(crypto_lib, name) : nullptr;
+        };
+#endif
+        using FnQKeygen     = void* (*)(void*, const char*, const char*, ...);
+        using FnPkeyFree    = void (*)(void*);
+        using FnSha256      = const void* (*)();
+        using FnX509New     = void* (*)();
+        using FnX509Free    = void (*)(void*);
+        using FnX509SetVer  = int (*)(void*, long);
+        using FnX509GetSer  = void* (*)(void*);
+        using FnAsnSetInt64 = int (*)(void*, int64_t);
+        using FnGmtimeAdj   = void* (*)(void*, long);
+        using FnGetNotBef   = void* (*)(const void*);
+        using FnGetNotAft   = void* (*)(const void*);
+        using FnGetSubj     = void* (*)(const void*);
+        using FnNameAddTxt  = int (*)(void*, const char*, int, const unsigned char*, int, int, int);
+        using FnSetIssuer   = int (*)(void*, void*);
+        using FnSetPubkey   = int (*)(void*, void*);
+        using FnSign        = int (*)(void*, void*, const void*);
+        using FnObjTxt2Nid  = int (*)(const char*);
+        using FnV3SetCtx    = void (*)(void*, void*, void*, void*, void*, int);
+        using FnV3ExtConf   = void* (*)(void*, void*, int, const char*);
+        using FnAddExt      = int (*)(void*, void*, int);
+        using FnExtFree     = void (*)(void*);
+        using FnBioNewFile  = void* (*)(const char*, const char*);
+        using FnBioFree     = int (*)(void*);
+        using FnPemWrX509   = int (*)(void*, void*);
+        using FnPemWrKey    = int (*)(void*, void*, const void*, unsigned char*, int, void*, void*);
+        using FnPemRdX509   = void* (*)(void*, void**, void*, void*);
+        using FnPemRdKey    = void* (*)(void*, void**, void*, void*);
+        using FnI2dX509Bio  = int (*)(void*, void*);
+
+        auto p_QKeygen     = reinterpret_cast<FnQKeygen>(csym("EVP_PKEY_Q_keygen"));
+        auto p_PkeyFree    = reinterpret_cast<FnPkeyFree>(csym("EVP_PKEY_free"));
+        auto p_Sha256      = reinterpret_cast<FnSha256>(csym("EVP_sha256"));
+        auto p_X509New     = reinterpret_cast<FnX509New>(csym("X509_new"));
+        auto p_X509Free    = reinterpret_cast<FnX509Free>(csym("X509_free"));
+        auto p_X509SetVer  = reinterpret_cast<FnX509SetVer>(csym("X509_set_version"));
+        auto p_X509GetSer  = reinterpret_cast<FnX509GetSer>(csym("X509_get_serialNumber"));
+        auto p_AsnSetInt64 = reinterpret_cast<FnAsnSetInt64>(csym("ASN1_INTEGER_set_int64"));
+        auto p_GmtimeAdj   = reinterpret_cast<FnGmtimeAdj>(csym("X509_gmtime_adj"));
+        auto p_GetNotBef   = reinterpret_cast<FnGetNotBef>(csym("X509_getm_notBefore"));
+        auto p_GetNotAft   = reinterpret_cast<FnGetNotAft>(csym("X509_getm_notAfter"));
+        auto p_GetSubj     = reinterpret_cast<FnGetSubj>(csym("X509_get_subject_name"));
+        auto p_NameAddTxt  = reinterpret_cast<FnNameAddTxt>(csym("X509_NAME_add_entry_by_txt"));
+        auto p_SetIssuer   = reinterpret_cast<FnSetIssuer>(csym("X509_set_issuer_name"));
+        auto p_SetPubkey   = reinterpret_cast<FnSetPubkey>(csym("X509_set_pubkey"));
+        auto p_Sign        = reinterpret_cast<FnSign>(csym("X509_sign"));
+        auto p_ObjTxt2Nid  = reinterpret_cast<FnObjTxt2Nid>(csym("OBJ_txt2nid"));
+        auto p_V3SetCtx    = reinterpret_cast<FnV3SetCtx>(csym("X509V3_set_ctx"));
+        auto p_V3ExtConf   = reinterpret_cast<FnV3ExtConf>(csym("X509V3_EXT_conf_nid"));
+        auto p_AddExt      = reinterpret_cast<FnAddExt>(csym("X509_add_ext"));
+        auto p_ExtFree     = reinterpret_cast<FnExtFree>(csym("X509_EXTENSION_free"));
+        auto p_BioNewFile  = reinterpret_cast<FnBioNewFile>(csym("BIO_new_file"));
+        auto p_BioFree     = reinterpret_cast<FnBioFree>(csym("BIO_free"));
+        auto p_PemWrX509   = reinterpret_cast<FnPemWrX509>(csym("PEM_write_bio_X509"));
+        auto p_PemWrKey    = reinterpret_cast<FnPemWrKey>(csym("PEM_write_bio_PrivateKey"));
+        auto p_PemRdX509   = reinterpret_cast<FnPemRdX509>(csym("PEM_read_bio_X509"));
+        auto p_PemRdKey    = reinterpret_cast<FnPemRdKey>(csym("PEM_read_bio_PrivateKey"));
+        auto p_I2dX509Bio  = reinterpret_cast<FnI2dX509Bio>(csym("i2d_X509_bio"));
+
+        if (!p_QKeygen || !p_PkeyFree || !p_Sha256 || !p_X509New || !p_X509Free || !p_X509SetVer ||
+            !p_X509GetSer || !p_AsnSetInt64 || !p_GmtimeAdj || !p_GetNotBef || !p_GetNotAft ||
+            !p_GetSubj || !p_NameAddTxt || !p_SetIssuer || !p_SetPubkey || !p_Sign || !p_ObjTxt2Nid ||
+            !p_V3SetCtx || !p_V3ExtConf || !p_AddExt || !p_ExtFree || !p_BioNewFile || !p_BioFree ||
+            !p_PemWrX509 || !p_PemWrKey || !p_PemRdX509 || !p_PemRdKey || !p_I2dX509Bio) {
             return false;
         }
+
+        auto add_ext = [&](void* issuer_cert, void* subj_cert, const char* name, const char* val) -> bool {
+            const int nid = p_ObjTxt2Nid(name);
+            if (nid <= 0) return false;
+            uint64_t v3ctx[24] = {};
+            p_V3SetCtx(v3ctx, issuer_cert, subj_cert, nullptr, nullptr, 0);
+            void* ext = p_V3ExtConf(nullptr, v3ctx, nid, val);
+            if (!ext) return false;
+            const int ok = p_AddExt(subj_cert, ext, -1);
+            p_ExtFree(ext);
+            return ok == 1;
+        };
+
+        const int64_t serial_seed = static_cast<int64_t>(
+            std::chrono::duration_cast<std::chrono::seconds>(
+                std::chrono::system_clock::now().time_since_epoch()).count());
+
+        // 1. Load existing Local CA (preserves iPhone trust across DHCP IP changes!) or mint a new 10-year Root CA
+        void* ca_key = nullptr;
+        void* ca_x509 = nullptr;
+        if (file_exists(ca_crt_p) && file_exists(ca_key_p)) {
+            if (void* b = p_BioNewFile(ca_crt_p.c_str(), "rb")) { ca_x509 = p_PemRdX509(b, nullptr, nullptr, nullptr); p_BioFree(b); }
+            if (void* b = p_BioNewFile(ca_key_p.c_str(), "rb")) { ca_key = p_PemRdKey(b, nullptr, nullptr, nullptr); p_BioFree(b); }
+        }
+        if (!ca_key || !ca_x509) {
+            if (ca_x509) { p_X509Free(ca_x509); ca_x509 = nullptr; }
+            if (ca_key)  { p_PkeyFree(ca_key);  ca_key = nullptr; }
+            ca_key = p_QKeygen(nullptr, nullptr, "EC", "P-256");
+            ca_x509 = p_X509New();
+            if (!ca_key || !ca_x509) {
+                if (ca_x509) p_X509Free(ca_x509);
+                if (ca_key)  p_PkeyFree(ca_key);
+                return false;
+            }
+            p_X509SetVer(ca_x509, 2); // X.509 v3
+            p_AsnSetInt64(p_X509GetSer(ca_x509), serial_seed > 1 ? serial_seed : 1001);
+            p_GmtimeAdj(p_GetNotBef(ca_x509), -86400L);
+            p_GmtimeAdj(p_GetNotAft(ca_x509), 3650L * 86400L);
+            void* subj = p_GetSubj(ca_x509);
+            const unsigned char cn[] = "PS5Buddy Local CA";
+            p_NameAddTxt(subj, "CN", 0x1001 /* MBSTRING_ASC */, cn, -1, -1, 0);
+            p_SetIssuer(ca_x509, subj);
+            p_SetPubkey(ca_x509, ca_key);
+            add_ext(ca_x509, ca_x509, "basicConstraints", "critical,CA:TRUE");
+            add_ext(ca_x509, ca_x509, "keyUsage", "critical,digitalSignature,cRLSign,keyCertSign");
+            add_ext(ca_x509, ca_x509, "subjectKeyIdentifier", "hash");
+            if (p_Sign(ca_x509, ca_key, p_Sha256()) <= 0) {
+                p_X509Free(ca_x509); p_PkeyFree(ca_key); return false;
+            }
+            if (void* b = p_BioNewFile(ca_crt_p.c_str(), "wb")) { p_PemWrX509(b, ca_x509); p_BioFree(b); }
+            if (void* b = p_BioNewFile(ca_key_p.c_str(), "wb")) { p_PemWrKey(b, ca_key, nullptr, nullptr, 0, nullptr, nullptr); p_BioFree(b); }
+        }
+        // Always ensure DER ca.cer exists for 1-tap iPhone Safari download
+        if (!file_exists(ca_der_p)) {
+            if (void* b = p_BioNewFile(ca_der_p.c_str(), "wb")) { p_I2dX509Bio(b, ca_x509); p_BioFree(b); }
+        }
+
+        // 2. Mint 365-day Apple-iOS-compliant leaf cert signed by Local CA for `lan_ip`
+        void* srv_key = p_QKeygen(nullptr, nullptr, "EC", "P-256");
+        void* srv_x509 = p_X509New();
+        bool ok = false;
+        if (srv_key && srv_x509) {
+            p_X509SetVer(srv_x509, 2);
+            p_AsnSetInt64(p_X509GetSer(srv_x509), (serial_seed > 1 ? serial_seed : 1001) + 7);
+            p_GmtimeAdj(p_GetNotBef(srv_x509), -86400L);
+            p_GmtimeAdj(p_GetNotAft(srv_x509), 365L * 86400L);
+            void* subj = p_GetSubj(srv_x509);
+            const std::string cn_s = "PS5Buddy (" + lan_ip + ")";
+            p_NameAddTxt(subj, "CN", 0x1001, reinterpret_cast<const unsigned char*>(cn_s.c_str()), -1, -1, 0);
+            p_SetIssuer(srv_x509, p_GetSubj(ca_x509));
+            p_SetPubkey(srv_x509, srv_key);
+            const std::string san = "IP:" + lan_ip + ",IP:127.0.0.1,DNS:localhost,DNS:ps5buddy.local";
+            add_ext(ca_x509, srv_x509, "basicConstraints", "critical,CA:FALSE");
+            add_ext(ca_x509, srv_x509, "keyUsage", "critical,digitalSignature");
+            add_ext(ca_x509, srv_x509, "extendedKeyUsage", "serverAuth");
+            add_ext(ca_x509, srv_x509, "subjectAltName", san.c_str());
+            if (p_Sign(srv_x509, ca_key, p_Sha256()) > 0) {
+                bool w1 = false, w2 = false;
+                if (void* b = p_BioNewFile(cert_out.c_str(), "wb")) { w1 = (p_PemWrX509(b, srv_x509) == 1); p_BioFree(b); }
+                if (void* b = p_BioNewFile(key_out.c_str(), "wb"))  { w2 = (p_PemWrKey(b, srv_key, nullptr, nullptr, 0, nullptr, nullptr) == 1); p_BioFree(b); }
+                ok = w1 && w2;
+            }
+        }
+        if (srv_x509) p_X509Free(srv_x509);
+        if (srv_key)  p_PkeyFree(srv_key);
+        p_X509Free(ca_x509);
+        p_PkeyFree(ca_key);
+
+        if (ok) {
+            std::ofstream ipf(ip_tag_p, std::ios::trunc);
+            if (ipf.good()) ipf << lan_ip << "\n";
+            std::printf("[PS5Buddy][TLS] Ready: generated Local CA + leaf cert for IP %s\n", lan_ip.c_str());
+            std::fflush(stdout);
+        }
+        return ok;
+    }
+
+    bool load(const std::string& cert_path, const std::string& key_path,
+              const std::string& lan_ip, std::string& err_out) {
+        unload();
 
 #if defined(_WIN32)
         const std::string exe_dir = get_exe_dir();
@@ -267,6 +463,10 @@ struct DynOpenSsl {
             return lib ? reinterpret_cast<void*>(GetProcAddress(lib, name)) : nullptr;
         };
 #else
+        for (const char* c : {"libcrypto.so.3", "libcrypto.so", "libcrypto.dylib"}) {
+            void* hc = dlopen(c, RTLD_NOW | RTLD_LOCAL);
+            if (hc) { crypto_lib = hc; break; }
+        }
         const char* candidates[] = {"libssl.so.3", "libssl.so", "libssl.dylib"};
         for (const char* c : candidates) {
             void* h = dlopen(c, RTLD_NOW | RTLD_LOCAL);
@@ -281,6 +481,23 @@ struct DynOpenSsl {
 #endif
         if (!lib) {
             err_out = "libssl-3-x64.dll / libssl-3.dll not found";
+            unload();
+            return false;
+        }
+
+        std::string cert = resolve_asset_path(cert_path);
+        std::string key  = resolve_asset_path(key_path);
+        if (!file_exists(cert) || !file_exists(key)) {
+            const std::string base_dir = get_exe_dir();
+            if (!base_dir.empty() && cert_path.find_first_of("\\/") == std::string::npos) {
+                cert = base_dir + cert_path;
+                key  = base_dir + key_path;
+            }
+        }
+        (void)ensure_lan_certs(lan_ip, cert, key);
+        if (!file_exists(cert) || !file_exists(key)) {
+            err_out = "missing cert/key (" + cert + ", " + key + ")";
+            unload();
             return false;
         }
 
@@ -767,9 +984,10 @@ struct WebCallServer::Impl {
         const size_t qpos = path.find('?');
         if (qpos != std::string::npos) path.resize(qpos);
 
-        // Extract Upgrade / Sec-WebSocket-Key headers
+        // Extract Upgrade / Sec-WebSocket-Key / Content-Length headers
         std::string ws_key;
         bool has_ws_upgrade = false;
+        size_t content_length = 0;
         size_t line_start = (first_crlf == std::string::npos) ? header_block.size() : (first_crlf + 2);
         while (line_start < header_block.size()) {
             const size_t line_end = header_block.find("\r\n", line_start);
@@ -783,13 +1001,60 @@ struct WebCallServer::Impl {
                 if (k == "sec-websocket-key") ws_key = v;
                 else if (k == "upgrade" && to_lower_copy(v).find("websocket") != std::string::npos) {
                     has_ws_upgrade = true;
+                } else if (k == "content-length") {
+                    content_length = static_cast<size_t>(std::strtoull(v.c_str(), nullptr, 10));
                 }
             }
             if (line_end == std::string::npos) break;
             line_start = line_end + 2;
         }
 
-        if (method == "GET" && path == "/ws/call" && has_ws_upgrade && !ws_key.empty()) {
+        auto read_post_body = [&]() -> std::string {
+            std::string body(leftover.begin(), leftover.end());
+            const size_t cap = std::min<size_t>(content_length, 65536);
+            const auto b_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+            while (running.load() && body.size() < cap && std::chrono::steady_clock::now() < b_deadline) {
+                const int n = st.read_some(chunk, std::min<size_t>(sizeof(chunk), cap - body.size()), 150);
+                if (n < 0) break;
+                if (n > 0) body.append(reinterpret_cast<const char*>(chunk), static_cast<size_t>(n));
+            }
+            return body;
+        };
+
+        auto json_get_str = [](const std::string& body, const char* key) -> std::string {
+            const std::string needle = std::string("\"") + key + "\"";
+            size_t p = body.find(needle);
+            if (p == std::string::npos) return {};
+            p = body.find(':', p + needle.size());
+            if (p == std::string::npos) return {};
+            p = body.find('"', p + 1);
+            if (p == std::string::npos) return {};
+            ++p;
+            std::string out;
+            while (p < body.size() && body[p] != '"') {
+                if (body[p] == '\\' && p + 1 < body.size()) {
+                    ++p;
+                    if (body[p] == 'n') out.push_back('\n');
+                    else if (body[p] == 't') out.push_back('\t');
+                    else out.push_back(body[p]);
+                } else {
+                    out.push_back(body[p]);
+                }
+                ++p;
+            }
+            return out;
+        };
+
+        if (method == "OPTIONS") {
+            std::ostringstream oss;
+            oss << "HTTP/1.1 204 No Content\r\n"
+                << "Access-Control-Allow-Origin: *\r\n"
+                << "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n"
+                << "Access-Control-Allow-Headers: Content-Type\r\n"
+                << "Content-Length: 0\r\nConnection: close\r\n\r\n";
+            const std::string r = oss.str();
+            (void)st.write_all(reinterpret_cast<const uint8_t*>(r.data()), r.size());
+        } else if (method == "GET" && path == "/ws/call" && has_ws_upgrade && !ws_key.empty()) {
             const std::string accept_key = compute_ws_accept_key(ws_key);
             std::ostringstream resp;
             resp << "HTTP/1.1 101 Switching Protocols\r\n"
@@ -826,6 +1091,69 @@ struct WebCallServer::Impl {
             }
         } else if (method == "GET" && path == "/api/status") {
             send_http_response(st, 200, "OK", "application/json; charset=utf-8", build_status_json(), true);
+        } else if (method == "GET" && path == "/api/models") {
+            if (cfg.model_mgr) {
+                send_http_response(st, 200, "OK", "application/json; charset=utf-8", cfg.model_mgr->status_json(), true);
+            } else {
+                send_http_response(st, 503, "Service Unavailable", "application/json; charset=utf-8", "{\"error\":\"model manager disabled\"}", true);
+            }
+        } else if (method == "GET" && path == "/api/models/scan") {
+            if (cfg.model_mgr) {
+                send_http_response(st, 200, "OK", "application/json; charset=utf-8", cfg.model_mgr->scan_json(), true);
+            } else {
+                send_http_response(st, 503, "Service Unavailable", "application/json; charset=utf-8", "{\"files\":[]}", true);
+            }
+        } else if (method == "POST" && path == "/api/models/download") {
+            const std::string body = read_post_body();
+            if (!cfg.model_mgr) {
+                send_http_response(st, 503, "Service Unavailable", "application/json; charset=utf-8", "{\"ok\":false,\"message\":\"model manager disabled\"}", true);
+            } else {
+                const std::string slot_s = to_lower_copy(json_get_str(body, "slot"));
+                const ModelSlot slot = (slot_s == "asr") ? ModelSlot::Asr : ModelSlot::Haru;
+                const std::string url = json_get_str(body, "url");
+                const std::string quant = json_get_str(body, "quant");
+                std::string msg;
+                const bool ok = !url.empty()
+                    ? cfg.model_mgr->start_url_download(slot, url, msg)
+                    : cfg.model_mgr->start_preset_download(slot, quant.empty() ? "q8_0" : quant, msg);
+                const std::string j = std::string("{\"ok\":") + (ok ? "true" : "false") +
+                                      ",\"message\":\"" + WebCallServer::json_escape(msg) + "\"}";
+                send_http_response(st, ok ? 200 : 400, ok ? "OK" : "Bad Request", "application/json; charset=utf-8", j, true);
+            }
+        } else if (method == "POST" && path == "/api/models/path") {
+            const std::string body = read_post_body();
+            if (!cfg.model_mgr) {
+                send_http_response(st, 503, "Service Unavailable", "application/json; charset=utf-8", "{\"ok\":false,\"message\":\"model manager disabled\"}", true);
+            } else {
+                const std::string slot_s = to_lower_copy(json_get_str(body, "slot"));
+                const ModelSlot slot = (slot_s == "asr") ? ModelSlot::Asr : ModelSlot::Haru;
+                const std::string val = json_get_str(body, "path");
+                std::string msg;
+                const bool ok = cfg.model_mgr->set_path_or_url(slot, val, msg);
+                const std::string j = std::string("{\"ok\":") + (ok ? "true" : "false") +
+                                      ",\"message\":\"" + WebCallServer::json_escape(msg) + "\"}";
+                send_http_response(st, ok ? 200 : 400, ok ? "OK" : "Bad Request", "application/json; charset=utf-8", j, true);
+            }
+        } else if (method == "POST" && path == "/api/models/cancel") {
+            const std::string body = read_post_body();
+            if (cfg.model_mgr) {
+                const std::string slot_s = to_lower_copy(json_get_str(body, "slot"));
+                cfg.model_mgr->cancel_download((slot_s == "asr") ? ModelSlot::Asr : ModelSlot::Haru);
+            }
+            send_http_response(st, 200, "OK", "application/json; charset=utf-8", "{\"ok\":true}", true);
+        } else if (method == "POST" && path == "/api/models/language") {
+            const std::string body = read_post_body();
+            if (!cfg.model_mgr) {
+                send_http_response(st, 503, "Service Unavailable", "application/json; charset=utf-8", "{\"ok\":false,\"message\":\"model manager disabled\"}", true);
+            } else {
+                const std::string lang = json_get_str(body, "language");
+                std::string msg;
+                const bool ok = cfg.model_mgr->set_language(lang, msg);
+                const std::string j = std::string("{\"ok\":") + (ok ? "true" : "false") +
+                                      ",\"language\":\"" + WebCallServer::json_escape(cfg.model_mgr->language()) +
+                                      "\",\"message\":\"" + WebCallServer::json_escape(msg) + "\"}";
+                send_http_response(st, ok ? 200 : 400, ok ? "OK" : "Bad Request", "application/json; charset=utf-8", j, true);
+            }
         } else if (method == "GET" && path == "/favicon.ico") {
             send_http_response(st, 204, "No Content", "image/x-icon", "");
         } else {
@@ -876,7 +1204,7 @@ bool WebCallServer::start(const WebCallConfig& cfg, WebCallCallbacks cbs) {
 
     if (cfg.https_port > 0) {
         std::string tls_err;
-        if (impl_->openssl.load(cfg.cert_path, cfg.key_path, tls_err)) {
+        if (impl_->openssl.load(cfg.cert_path, cfg.key_path, impl_->lan_ip, tls_err)) {
             impl_->https_listen = Impl::bind_listen_socket(cfg.https_port);
             if (impl_->https_listen != kInvalidSock) {
                 impl_->https_active.store(true);
@@ -926,7 +1254,16 @@ bool WebCallServer::start(const WebCallConfig& cfg, WebCallCallbacks cbs) {
 
     // Load DER Root CA cert (ca.cer) for 1-tap iPhone/Android profile install via GET /ca.cer
     impl_->ca_cert_bytes.clear();
-    for (const auto& cand : {std::string("ca.cer"), cfg.cert_path}) {
+    std::vector<std::string> ca_cands;
+    {
+        const size_t sl = cfg.cert_path.find_last_of("\\/");
+        if (sl != std::string::npos) {
+            ca_cands.push_back(cfg.cert_path.substr(0, sl + 1) + "ca.cer");
+        }
+        ca_cands.push_back("ca.cer");
+        ca_cands.push_back(cfg.cert_path);
+    }
+    for (const auto& cand : ca_cands) {
         const std::string resolved = resolve_asset_path(cand);
         std::ifstream f(resolved, std::ios::binary);
         if (f.good()) {

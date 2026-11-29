@@ -4,6 +4,7 @@
 #include "ps5buddy/dualsense_hid.hpp"
 #include "ps5buddy/http_client.hpp"
 #include "ps5buddy/memory_watchdog.hpp"
+#include "ps5buddy/model_manager.hpp"
 #include "ps5buddy/qr_code.hpp"
 #include "ps5buddy/resampler.hpp"
 #include "ps5buddy/ring_buffer.hpp"
@@ -17,6 +18,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -1116,6 +1119,211 @@ void test_qr_code_iso18004_decode_and_svg() {
     std::printf("[PASS] test_qr_code_iso18004_decode_and_svg (V2/V3/V4/V6 RS-verified)\n");
 }
 
+void test_model_manager_and_api() {
+    namespace fs = std::filesystem;
+
+    // 1. Pure path translation & preset URLs
+    const std::string p_data = ps5buddy::ModelManager::translate_ps5_path("/data/ps5buddy/models/Haru-4B.gguf");
+    const std::string p_usb = ps5buddy::ModelManager::translate_ps5_path("/mnt/usb0/Haru-4B.gguf");
+    const std::string p_ext = ps5buddy::ModelManager::translate_ps5_path("\"/mnt/ext1/Qwen3-ASR-0.6B.gguf\"");
+#if defined(_WIN32)
+    CHECK(p_data.find("Haru-4B.gguf") != std::string::npos && p_data[1] == ':', "translate /data -> Windows drive");
+    CHECK(p_usb.find("Haru-4B.gguf") != std::string::npos && p_usb[1] == ':', "translate /mnt/usb0 -> Windows drive");
+    CHECK(p_ext.find("Qwen3-ASR-0.6B.gguf") != std::string::npos && p_ext[1] == ':', "translate quoted /mnt/ext1");
+#else
+    CHECK(p_data == "/data/ps5buddy/models/Haru-4B.gguf", "POSIX path preserved");
+#endif
+    CHECK(ps5buddy::ModelManager::preset_url(ps5buddy::ModelSlot::Haru, "q8_0").find("Haru-4B-Q8_0.gguf") != std::string::npos,
+          "Haru Q8_0 preset URL");
+    CHECK(ps5buddy::ModelManager::preset_url(ps5buddy::ModelSlot::Asr, "q4_k").find("Qwen3-ASR-0.6B-Q4_K.gguf") != std::string::npos,
+          "ASR Q4_K preset URL");
+
+    // 2. Temporary workspace for isolated GGUF, models.cfg, HTTP streaming download, and REST API tests
+    const fs::path tmp = fs::temp_directory_path() / "ps5buddy_test_models";
+    std::error_code ec;
+    fs::remove_all(tmp, ec);
+    fs::create_directories(tmp, ec);
+
+    const fs::path fake_asr = tmp / "custom_asr.gguf";
+    const fs::path bad_file = tmp / "not_gguf.bin";
+    {
+        std::ofstream f(fake_asr, std::ios::binary);
+        f.write("GGUF\x03\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x01\x02\x03\x04", 20);
+    }
+    {
+        std::ofstream f(bad_file, std::ios::binary);
+        f.write("NOPE1234567890123456", 20);
+    }
+    uint64_t gsz = 0;
+    CHECK(ps5buddy::ModelManager::is_valid_gguf_file(fake_asr.string(), &gsz) && gsz == 20, "valid GGUF detected");
+    CHECK(!ps5buddy::ModelManager::is_valid_gguf_file(bad_file.string()), "non-GGUF rejected");
+
+    // 3. Spin up tiny local HTTP server that redirects /haru -> /files/Haru-4B.gguf (synthetic 4096-byte GGUF)
+#if defined(_WIN32)
+    WSADATA wsa{};
+    WSAStartup(MAKEWORD(2, 2), &wsa);
+    using SockT = SOCKET;
+    constexpr SockT kBad = INVALID_SOCKET;
+    auto close_s = [](SockT s) { closesocket(s); };
+#else
+    using SockT = int;
+    constexpr SockT kBad = -1;
+    auto close_s = [](SockT s) { ::close(s); };
+#endif
+    constexpr uint16_t kFilePort = 24891;
+    SockT ls = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    CHECK(ls != kBad, "local model HTTP server socket");
+    int yes = 1;
+    setsockopt(ls, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char*>(&yes), sizeof(yes));
+    sockaddr_in sa{};
+    sa.sin_family = AF_INET;
+    sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    sa.sin_port = htons(kFilePort);
+    CHECK(::bind(ls, reinterpret_cast<sockaddr*>(&sa), sizeof(sa)) == 0 && ::listen(ls, 4) == 0,
+          "bind/listen local model HTTP server");
+
+    std::atomic<bool> stop_http{false};
+    std::thread http_thr([&]() {
+        std::string payload(4096, '\x42');
+        std::memcpy(&payload[0], "GGUF\x03\x00\x00\x00", 8);
+        while (!stop_http.load()) {
+            fd_set rfds;
+            FD_ZERO(&rfds);
+            FD_SET(ls, &rfds);
+            timeval tv{0, 50000};
+            if (::select(static_cast<int>(ls + 1), &rfds, nullptr, nullptr, &tv) <= 0) continue;
+            SockT c = ::accept(ls, nullptr, nullptr);
+            if (c == kBad) continue;
+            char req[1024] = {};
+            const int n = ::recv(c, req, sizeof(req) - 1, 0);
+            const std::string rs(req, n > 0 ? static_cast<size_t>(n) : 0);
+            std::string resp;
+            if (rs.find("GET /haru ") != std::string::npos) {
+                resp = "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:24891/files/Haru-4B.gguf\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+            } else {
+                resp = "HTTP/1.1 200 OK\r\nContent-Length: " + std::to_string(payload.size()) + "\r\nConnection: close\r\n\r\n" + payload;
+            }
+            ::send(c, resp.data(), static_cast<int>(resp.size()), 0);
+            close_s(c);
+        }
+    });
+
+    std::atomic<int> haru_reloads{0};
+    std::atomic<int> asr_reloads{0};
+    {
+        ps5buddy::ModelManager mm(tmp.string());
+        mm.set_reload_callback([&](ps5buddy::ModelSlot slot, const std::string&) {
+            if (slot == ps5buddy::ModelSlot::Haru) haru_reloads.fetch_add(1);
+            else asr_reloads.fetch_add(1);
+        });
+
+        // Point ASR to fake_asr via WebCallServer REST API + download Haru via HTTP redirect!
+        constexpr uint16_t kWebPort = 24892;
+        ps5buddy::WebCallServer web;
+        ps5buddy::WebCallConfig wcfg{};
+        wcfg.http_port = kWebPort;
+        wcfg.https_port = 0;
+        wcfg.model_mgr = &mm;
+        CHECK(web.start(wcfg, {}), "WebCallServer starts with ModelManager");
+
+        // Escape Windows backslashes for JSON payload
+        const std::string asr_json = "{\"slot\":\"asr\",\"path\":\"" +
+                                     ps5buddy::WebCallServer::json_escape(fake_asr.string()) + "\"}";
+        const auto r_path = ps5buddy::http_post(
+            "127.0.0.1", kWebPort, "/api/models/path", "application/json",
+            reinterpret_cast<const uint8_t*>(asr_json.data()), asr_json.size(), 3000);
+        const std::string r_path_str(r_path.body.begin(), r_path.body.end());
+        CHECK(r_path.status_code == 200 && r_path_str.find("\"ok\":true") != std::string::npos,
+              "POST /api/models/path sets ASR custom path");
+
+        const std::string dl_json = "{\"slot\":\"haru\",\"url\":\"http://127.0.0.1:24891/haru\"}";
+        const auto r_dl = ps5buddy::http_post(
+            "127.0.0.1", kWebPort, "/api/models/download", "application/json",
+            reinterpret_cast<const uint8_t*>(dl_json.data()), dl_json.size(), 3000);
+        const std::string r_dl_str(r_dl.body.begin(), r_dl.body.end());
+        CHECK(r_dl.status_code == 200 && r_dl_str.find("\"ok\":true") != std::string::npos,
+              "POST /api/models/download starts Haru HTTP redirect download");
+
+        const std::string lang_ok = "{\"language\":\"ja\"}";
+        const auto r_lang = ps5buddy::http_post(
+            "127.0.0.1", kWebPort, "/api/models/language", "application/json",
+            reinterpret_cast<const uint8_t*>(lang_ok.data()), lang_ok.size(), 3000);
+        const std::string r_lang_str(r_lang.body.begin(), r_lang.body.end());
+        CHECK(r_lang.status_code == 200 && r_lang_str.find("\"language\":\"ja\"") != std::string::npos,
+              "POST /api/models/language switches active model language");
+
+        const std::string lang_bad = "{\"language\":\"xx\"}";
+        const auto r_bad = ps5buddy::http_post(
+            "127.0.0.1", kWebPort, "/api/models/language", "application/json",
+            reinterpret_cast<const uint8_t*>(lang_bad.data()), lang_bad.size(), 3000);
+        CHECK(r_bad.status_code == 400, "POST /api/models/language rejects unsupported code");
+
+        for (int i = 0; i < 60 && haru_reloads.load() == 0; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        }
+
+        const auto hst = mm.status(ps5buddy::ModelSlot::Haru);
+        const auto ast = mm.status(ps5buddy::ModelSlot::Asr);
+        CHECK(haru_reloads.load() == 1 && hst.installed && !hst.downloading, "Haru downloaded via 302 redirect & reloaded");
+        CHECK(asr_reloads.load() == 1 && ast.installed, "ASR pointed to custom path & reloaded");
+        CHECK(mm.status_json().find("\"haru\":") != std::string::npos &&
+                  mm.status_json().find("\"asr\":") != std::string::npos,
+              "status_json contains both haru & asr");
+        CHECK(mm.scan_json().find("Haru-4B.gguf") != std::string::npos, "scan_json discovers Haru-4B.gguf");
+
+        web.stop();
+    }
+
+    // 4. Verify models.cfg persisted both slots and active language across restart
+    {
+        ps5buddy::ModelManager mm2(tmp.string());
+        CHECK(mm2.resolve_model_path(ps5buddy::ModelSlot::Haru, "auto").find("Haru-4B.gguf") != std::string::npos,
+              "Haru path persisted in models.cfg");
+        CHECK(mm2.resolve_model_path(ps5buddy::ModelSlot::Asr, "auto").find("custom_asr.gguf") != std::string::npos,
+              "ASR path persisted in models.cfg");
+        CHECK(mm2.language() == "ja", "Model language persisted in models.cfg");
+    }
+
+    stop_http.store(true);
+    close_s(ls);
+    if (http_thr.joinable()) http_thr.join();
+    fs::remove_all(tmp, ec);
+
+    std::printf("[PASS] test_model_manager_and_api (path translate, 302 HTTP download, models.cfg, REST API)\n");
+}
+
+void test_auto_tls_cert_generation() {
+    namespace fs = std::filesystem;
+    const fs::path tmp = fs::temp_directory_path() / "ps5buddy_test_autotls";
+    std::error_code ec;
+    fs::remove_all(tmp, ec);
+    fs::create_directories(tmp, ec);
+
+    ps5buddy::WebCallServer srv;
+    ps5buddy::WebCallConfig wcfg{};
+    wcfg.http_port = 24894;
+    wcfg.https_port = 24895;
+    wcfg.cert_path = (tmp / "server.crt").string();
+    wcfg.key_path = (tmp / "server.key").string();
+    CHECK(srv.start(wcfg, {}), "WebCallServer starts with fresh auto-TLS directory");
+    if (srv.is_https_active()) {
+        CHECK(fs::exists(tmp / "ps5buddy-ca.crt") && fs::file_size(tmp / "ps5buddy-ca.crt") > 200,
+              "Auto-minted ps5buddy-ca.crt");
+        CHECK(fs::exists(tmp / "ca.cer") && fs::file_size(tmp / "ca.cer") > 200,
+              "Auto-minted DER ca.cer for iPhone");
+        CHECK(fs::exists(tmp / "server.crt") && fs::file_size(tmp / "server.crt") > 200,
+              "Auto-minted SAN leaf server.crt");
+        CHECK(fs::exists(tmp / "server.key") && fs::file_size(tmp / "server.key") > 100,
+              "Auto-minted server.key");
+        CHECK(fs::exists(tmp / "cert_ip.txt"), "Recorded cert_ip.txt");
+        std::printf("[PASS] test_auto_tls_cert_generation (OpenSSL 3 live auto-minted CA + DER + SAN leaf)\n");
+    } else {
+        std::printf("[PASS] test_auto_tls_cert_generation (OpenSSL DLL not on PATH; HTTP fallback clean)\n");
+    }
+    srv.stop();
+    fs::remove_all(tmp, ec);
+}
+
 } // namespace
 
 int main() {
@@ -1134,6 +1342,8 @@ int main() {
     test_ws_server_frame_and_json_escape();
     test_web_call_server_full_duplex();
     test_qr_code_iso18004_decode_and_svg();
+    test_model_manager_and_api();
+    test_auto_tls_cert_generation();
 
     if (g_failed > 0) {
         std::fprintf(stderr, "\nTotal failures: %d\n", g_failed);

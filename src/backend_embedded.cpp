@@ -1,4 +1,5 @@
 #include "ps5buddy/backend.hpp"
+#include "ps5buddy/model_manager.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -574,8 +575,8 @@ public:
         low_memory_.store(false);
         set_state(BackendState::Connecting);
         worker_ = std::thread([this]() { inference_loop(); });
-        if (!cfg_.asr_model_path.empty() && api_.transcribe && api_.request_set_audio &&
-            api_.request_result && api_.result_text) {
+        if ((!cfg_.asr_model_path.empty() || model_mgr_ != nullptr) &&
+            api_.transcribe && api_.request_set_audio && api_.request_result && api_.result_text) {
             asr_worker_ = std::thread([this]() { asr_loop(); });
         }
         return true;
@@ -674,6 +675,44 @@ public:
         queue_cv_.notify_all();
     }
 
+    void set_model_manager(ModelManager* mgr) override {
+        model_mgr_ = mgr;
+        if (model_mgr_) {
+            std::lock_guard<std::mutex> lk(path_mutex_);
+            const std::string saved_lang = model_mgr_->language();
+            if (!saved_lang.empty()) cfg_.language = saved_lang;
+        }
+    }
+
+    void set_language(const std::string& lang_code) override {
+        {
+            std::lock_guard<std::mutex> lk(path_mutex_);
+            cfg_.language = lang_code;
+        }
+        std::printf("[PS5Buddy][Embedded] Language changed -> '%s'; restarting Haru-4B dialogue session...\n",
+                    lang_code.c_str());
+        std::fflush(stdout);
+        reset_session();
+    }
+
+    void reload_model(ModelSlot slot, const std::string& resolved_path) override {
+        if (slot == ModelSlot::Haru) {
+            {
+                std::lock_guard<std::mutex> lk(path_mutex_);
+                if (!resolved_path.empty()) cfg_.model_path = resolved_path;
+            }
+            haru_reload_requested_.store(true, std::memory_order_release);
+            queue_cv_.notify_all();
+        } else {
+            {
+                std::lock_guard<std::mutex> lk(path_mutex_);
+                if (!resolved_path.empty()) cfg_.asr_model_path = resolved_path;
+            }
+            asr_reload_requested_.store(true, std::memory_order_release);
+            asr_cv_.notify_all();
+        }
+    }
+
     void on_memory_pressure(bool low_memory) override {
         const bool prev = low_memory_.exchange(low_memory);
         if (low_memory && !prev) {
@@ -755,7 +794,23 @@ private:
         return 0;
     }
 
+    std::string resolve_effective_path(ModelSlot slot) {
+        std::string configured;
+        {
+            std::lock_guard<std::mutex> lk(path_mutex_);
+            configured = (slot == ModelSlot::Haru) ? cfg_.model_path : cfg_.asr_model_path;
+        }
+        if (model_mgr_) {
+            return model_mgr_->resolve_model_path(slot, configured.empty() ? "auto" : configured);
+        }
+        return configured;
+    }
+
     bool load_model() {
+        const std::string resolved = resolve_effective_path(ModelSlot::Haru);
+        if (resolved.empty()) {
+            return false;
+        }
         speech_load_params* params = nullptr;
         if (api_.load_params_new(&params) != kSpeechOk) {
             return false;
@@ -764,17 +819,18 @@ private:
         (void)api_.load_params_set_warmup(params, 1);
 
         std::printf("[PS5Buddy][Embedded] Loading '%s' on %s ...\n",
-                    cfg_.model_path.c_str(), chosen_device_.c_str());
+                    resolved.c_str(), chosen_device_.c_str());
         std::fflush(stdout);
 
         const auto t0 = std::chrono::steady_clock::now();
-        const speech_status st = api_.model_load(cfg_.model_path.c_str(), params, &model_);
+        const speech_status st = api_.model_load(resolved.c_str(), params, &model_);
         api_.load_params_free(params);
 
         if (st != kSpeechOk || !model_) {
             std::fprintf(stderr, "[PS5Buddy][Embedded] speech_model_load failed (%s): %s\n",
                          api_.status_name(st), api_.last_error());
             model_ = nullptr;
+            if (model_mgr_) model_mgr_->set_loaded_state(ModelSlot::Haru, false);
             return false;
         }
         const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -782,6 +838,7 @@ private:
         std::printf("[PS5Buddy][Embedded] Haru-4B loaded on %s in %.2f s!\n",
                     chosen_device_.c_str(), static_cast<double>(ms) / 1000.0);
         std::fflush(stdout);
+        if (model_mgr_) model_mgr_->set_loaded_state(ModelSlot::Haru, true, resolved);
         return true;
     }
 
@@ -797,10 +854,15 @@ private:
             return false;
         }
 
+        std::string active_lang;
+        {
+            std::lock_guard<std::mutex> lk(path_mutex_);
+            active_lang = cfg_.language;
+        }
         auto opt_str = [&](int opt, const std::string& v) {
             if (!v.empty()) (void)api_.request_set_string(req, opt, v.c_str());
         };
-        opt_str(kOptLanguage, cfg_.language);
+        opt_str(kOptLanguage, active_lang);
         opt_str(kOptName, cfg_.bot_name);
         opt_str(kOptGender, cfg_.bot_gender);
         opt_str(kOptBackchannel, cfg_.backchannel);
@@ -840,10 +902,37 @@ private:
             api_.model_free(model_);
             model_ = nullptr;
         }
+        if (model_mgr_) {
+            model_mgr_->set_loaded_state(ModelSlot::Haru, false);
+        }
     }
 
     void inference_loop() {
-        if (!load_model() || !start_dialogue_session()) {
+        auto wait_and_load_haru = [&]() -> bool {
+            bool warned_missing = false;
+            while (running_.load()) {
+                haru_reload_requested_.store(false, std::memory_order_relaxed);
+                const std::string path = resolve_effective_path(ModelSlot::Haru);
+                if (!path.empty()) {
+                    if (load_model() && start_dialogue_session()) {
+                        return true;
+                    }
+                    unload_model_and_dialogue();
+                } else if (!warned_missing) {
+                    warned_missing = true;
+                    std::printf("[PS5Buddy][Embedded] Waiting for Haru-4B.gguf (download via Phone QR -> Modele, or copy to /data/ps5buddy/models/)\n");
+                    std::fflush(stdout);
+                }
+                set_state(BackendState::Connecting);
+                std::unique_lock<std::mutex> lock(queue_mutex_);
+                queue_cv_.wait_for(lock, std::chrono::milliseconds(1500), [this]() {
+                    return !running_.load() || haru_reload_requested_.load(std::memory_order_acquire);
+                });
+            }
+            return false;
+        };
+
+        if (!wait_and_load_haru()) {
             set_state(BackendState::Disconnected);
             return;
         }
@@ -854,6 +943,21 @@ private:
         double max_ms = 0.0;
 
         while (running_.load()) {
+            if (haru_reload_requested_.exchange(false, std::memory_order_acq_rel)) {
+                {
+                    std::lock_guard<std::mutex> lock(queue_mutex_);
+                    in_queue_.clear();
+                }
+                set_state(BackendState::Connecting);
+                unload_model_and_dialogue();
+                if (!wait_and_load_haru()) {
+                    set_state(BackendState::Disconnected);
+                    break;
+                }
+                set_state(BackendState::Ready);
+                continue;
+            }
+
             if (low_memory_.load()) {
                 unload_model_and_dialogue();
                 set_state(BackendState::StandbyLowMemory);
@@ -862,7 +966,7 @@ private:
                 }
                 if (!running_.load()) break;
                 set_state(BackendState::Connecting);
-                if (!load_model() || !start_dialogue_session()) {
+                if (!wait_and_load_haru()) {
                     set_state(BackendState::Disconnected);
                     break;
                 }
@@ -891,9 +995,12 @@ private:
                 std::unique_lock<std::mutex> lock(queue_mutex_);
                 queue_cv_.wait_for(lock, std::chrono::milliseconds(50), [this]() {
                     return !running_.load() || low_memory_.load() ||
+                           haru_reload_requested_.load(std::memory_order_acquire) ||
                            reset_requested_.load(std::memory_order_acquire) || !in_queue_.empty();
                 });
-                if (!running_.load() || low_memory_.load() || reset_requested_.load(std::memory_order_acquire)) continue;
+                if (!running_.load() || low_memory_.load() ||
+                    haru_reload_requested_.load(std::memory_order_acquire) ||
+                    reset_requested_.load(std::memory_order_acquire)) continue;
                 if (in_queue_.empty()) continue;
                 frame = std::move(in_queue_.front());
                 in_queue_.pop_front();
@@ -984,53 +1091,92 @@ private:
     }
 
     void asr_loop() {
+        // Keep companion CPU ASR at lower thread count & priority so it never starves Haru-4B Vulkan frames
+#if defined(_WIN32)
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+#endif
+        const std::string dev = cfg_.asr_device.empty() ? "cpu" : cfg_.asr_device;
+        bool logged_missing = false;
+
+        auto try_load_asr = [&]() -> bool {
+            asr_reload_requested_.store(false, std::memory_order_relaxed);
+            const std::string path = resolve_effective_path(ModelSlot::Asr);
+            if (path.empty()) {
+                if (!logged_missing) {
+                    logged_missing = true;
+                    std::printf("[PS5Buddy][ASR] Companion Qwen3-ASR-0.6B.gguf not present yet (optional; install via Phone QR -> Modele).\n");
+                    std::fflush(stdout);
+                }
+                return false;
+            }
+
+            if (asr_model_) {
+                asr_ready_.store(false);
+                api_.model_free(asr_model_);
+                asr_model_ = nullptr;
+                if (model_mgr_) model_mgr_->set_loaded_state(ModelSlot::Asr, false);
+            }
+
+            speech_load_params* params = nullptr;
+            if (api_.load_params_new(&params) != kSpeechOk) return false;
+            (void)api_.load_params_set_device(params, dev.c_str());
+            if (api_.load_params_set_threads) {
+                (void)api_.load_params_set_threads(params, 4);
+            }
+            (void)api_.load_params_set_warmup(params, 0);
+
+            std::printf("[PS5Buddy][ASR] Loading companion '%s' on %s for live user transcription...\n",
+                        path.c_str(), dev.c_str());
+            std::fflush(stdout);
+
+            const auto t0 = std::chrono::steady_clock::now();
+            const speech_status st = api_.model_load(path.c_str(), params, &asr_model_);
+            api_.load_params_free(params);
+            if (st != kSpeechOk || !asr_model_) {
+                std::fprintf(stderr, "[PS5Buddy][ASR] Companion ASR load failed (%s): %s\n",
+                             api_.status_name(st), api_.last_error());
+                asr_model_ = nullptr;
+                if (model_mgr_) model_mgr_->set_loaded_state(ModelSlot::Asr, false);
+                return false;
+            }
+            const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                std::chrono::steady_clock::now() - t0).count();
+            std::printf("[PS5Buddy][ASR] Companion ASR ready on %s in %.2f s!\n",
+                        dev.c_str(), static_cast<double>(ms) / 1000.0);
+            std::fflush(stdout);
+            if (model_mgr_) model_mgr_->set_loaded_state(ModelSlot::Asr, true, path);
+            asr_ready_.store(true);
+            return true;
+        };
+
         // Wait briefly so Haru-4B finishes its Vulkan load first without I/O contention
         for (int i = 0; i < 120 && running_.load() && state_.load() != BackendState::Ready; ++i) {
             std::this_thread::sleep_for(std::chrono::milliseconds(100));
         }
         if (!running_.load()) return;
 
-        // Keep companion CPU ASR at lower thread count & priority so it never starves Haru-4B Vulkan frames
-#if defined(_WIN32)
-        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
-#endif
-        speech_load_params* params = nullptr;
-        if (api_.load_params_new(&params) != kSpeechOk) return;
-        const std::string dev = cfg_.asr_device.empty() ? "cpu" : cfg_.asr_device;
-        (void)api_.load_params_set_device(params, dev.c_str());
-        if (api_.load_params_set_threads) {
-            (void)api_.load_params_set_threads(params, 4);
-        }
-        (void)api_.load_params_set_warmup(params, 0);
-
-        std::printf("[PS5Buddy][ASR] Loading companion '%s' on %s for live user transcription...\n",
-                    cfg_.asr_model_path.c_str(), dev.c_str());
-        std::fflush(stdout);
-
-        const auto t0 = std::chrono::steady_clock::now();
-        const speech_status st = api_.model_load(cfg_.asr_model_path.c_str(), params, &asr_model_);
-        api_.load_params_free(params);
-        if (st != kSpeechOk || !asr_model_) {
-            std::fprintf(stderr, "[PS5Buddy][ASR] Companion ASR load failed (%s): %s\n",
-                         api_.status_name(st), api_.last_error());
-            asr_model_ = nullptr;
-            return;
-        }
-        const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-                            std::chrono::steady_clock::now() - t0).count();
-        std::printf("[PS5Buddy][ASR] Companion ASR ready on %s in %.2f s!\n",
-                    dev.c_str(), static_cast<double>(ms) / 1000.0);
-        std::fflush(stdout);
-        asr_ready_.store(true);
+        (void)try_load_asr();
 
         while (running_.load()) {
+            if (!asr_model_ || asr_reload_requested_.load(std::memory_order_acquire)) {
+                if (asr_reload_requested_.load(std::memory_order_acquire) || !asr_model_) {
+                    if (try_load_asr()) continue;
+                }
+                std::unique_lock<std::mutex> lk(asr_mutex_);
+                asr_cv_.wait_for(lk, std::chrono::milliseconds(2000), [this]() {
+                    return !running_.load() || asr_reload_requested_.load(std::memory_order_acquire);
+                });
+                continue;
+            }
+
             std::vector<float> utt;
             {
                 std::unique_lock<std::mutex> lk(asr_mutex_);
                 asr_cv_.wait_for(lk, std::chrono::milliseconds(100), [this]() {
-                    return !running_.load() || !asr_queue_.empty();
+                    return !running_.load() || asr_reload_requested_.load(std::memory_order_acquire) || !asr_queue_.empty();
                 });
                 if (!running_.load()) break;
+                if (asr_reload_requested_.load(std::memory_order_acquire)) continue;
                 if (asr_queue_.empty()) continue;
                 utt = std::move(asr_queue_.front());
                 asr_queue_.pop_front();
@@ -1039,8 +1185,13 @@ private:
             speech_request* req = nullptr;
             if (api_.request_new(asr_model_, &req) != kSpeechOk || !req) continue;
             if (api_.request_set_audio(req, utt.data(), utt.size(), static_cast<int>(kHaruSampleRate)) == kSpeechOk) {
-                if (!cfg_.language.empty() && cfg_.language != "auto") {
-                    (void)api_.request_set_string(req, kOptLanguage, cfg_.language.c_str());
+                std::string asr_lang;
+                {
+                    std::lock_guard<std::mutex> lk(path_mutex_);
+                    asr_lang = cfg_.language;
+                }
+                if (!asr_lang.empty() && asr_lang != "auto") {
+                    (void)api_.request_set_string(req, kOptLanguage, asr_lang.c_str());
                 }
                 if (api_.transcribe(req) == kSpeechOk) {
                     const speech_result* res = api_.request_result(req);
@@ -1067,10 +1218,15 @@ private:
             api_.model_free(asr_model_);
             asr_model_ = nullptr;
         }
+        if (model_mgr_) {
+            model_mgr_->set_loaded_state(ModelSlot::Asr, false);
+        }
     }
 
     DaemonConfig cfg_;
     SpeechApi api_;
+    ModelManager* model_mgr_ = nullptr;
+    std::mutex path_mutex_;
     std::string chosen_device_ = "auto";
     speech_model* model_ = nullptr;
     speech_dialogue* dialogue_ = nullptr;
@@ -1083,6 +1239,8 @@ private:
     std::atomic<bool> running_{false};
     std::atomic<bool> low_memory_{false};
     std::atomic<bool> reset_requested_{false};
+    std::atomic<bool> haru_reload_requested_{false};
+    std::atomic<bool> asr_reload_requested_{false};
     std::atomic<bool> asr_ready_{false};
     std::atomic<uint64_t> idle_quiet_frames_{0};
     std::atomic<BackendState> state_{BackendState::Disconnected};
