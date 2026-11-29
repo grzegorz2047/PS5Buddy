@@ -23,9 +23,14 @@ if (-not $openssl) {
 }
 
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
-$certPath = Join-Path $OutDir "server.crt"
-$keyPath  = Join-Path $OutDir "server.key"
-$cfgPath  = Join-Path $OutDir "openssl-san.cnf"
+$caKeyPath  = Join-Path $OutDir "ps5buddy-ca.key"
+$caCertPath = Join-Path $OutDir "ps5buddy-ca.crt"
+$caDerPath  = Join-Path $OutDir "ca.cer"
+$caCfgPath  = Join-Path $OutDir "openssl-ca.cnf"
+$certPath   = Join-Path $OutDir "server.crt"
+$keyPath    = Join-Path $OutDir "server.key"
+$csrPath    = Join-Path $OutDir "server.csr"
+$extPath    = Join-Path $OutDir "openssl-ext.cnf"
 
 $sanEntries = @("IP:$Ip", "IP:127.0.0.1", "DNS:localhost", "DNS:ps5buddy.local")
 if ($ExtraIp -and $ExtraIp -ne $Ip) {
@@ -33,34 +38,58 @@ if ($ExtraIp -and $ExtraIp -ne $Ip) {
 }
 $sanLine = $sanEntries -join ","
 
-$cnf = @"
+# 1. Local Root CA (Apple iOS HT210176 compliant so iPhone Certificate Trust Settings enables full HTTPS + WSS trust)
+$caCnf = @"
 [req]
-default_bits       = 2048
 prompt             = no
 default_md         = sha256
 distinguished_name = dn
-x509_extensions    = v3_req
+x509_extensions    = v3_ca
 
 [dn]
-CN = PS5Buddy ($Ip)
+CN = PS5Buddy Local CA
 
-[v3_req]
-basicConstraints = CA:FALSE
-keyUsage         = digitalSignature, keyEncipherment
-extendedKeyUsage = serverAuth
-subjectAltName   = $sanLine
+[v3_ca]
+subjectKeyIdentifier   = hash
+authorityKeyIdentifier = keyid:always,issuer
+basicConstraints       = critical, CA:TRUE
+keyUsage               = critical, digitalSignature, cRLSign, keyCertSign
 "@
+Set-Content -Path $caCfgPath -Value $caCnf -Encoding Ascii
 
-Set-Content -Path $cfgPath -Value $cnf -Encoding Ascii
+if (-not (Test-Path $caKeyPath) -or -not (Test-Path $caCertPath)) {
+    & $openssl ecparam -name prime256v1 -genkey -noout -out $caKeyPath
+    if ($LASTEXITCODE -ne 0) { throw "openssl CA key failed" }
 
-# ECDSA P-256 self-signed cert valid 365 days (meets iOS Safari <=825d + SAN + serverAuth rules)
+    & $openssl req -new -x509 -sha256 -days 3650 -key $caKeyPath -out $caCertPath -config $caCfgPath
+    if ($LASTEXITCODE -ne 0) { throw "openssl CA cert failed" }
+}
+
+# Export DER-encoded ca.cer for 1-tap iPhone Safari Configuration Profile download
+& $openssl x509 -in $caCertPath -outform DER -out $caDerPath
+if ($LASTEXITCODE -ne 0) { throw "openssl DER export failed" }
+
+# 2. Leaf server certificate signed by PS5Buddy Local CA (365 days <= Apple 825-day cap, SAN + serverAuth)
+$extCnf = @"
+authorityKeyIdentifier = keyid,issuer
+basicConstraints       = critical, CA:FALSE
+keyUsage               = critical, digitalSignature
+extendedKeyUsage       = serverAuth
+subjectAltName         = $sanLine
+"@
+Set-Content -Path $extPath -Value $extCnf -Encoding Ascii
+
 & $openssl ecparam -name prime256v1 -genkey -noout -out $keyPath
-if ($LASTEXITCODE -ne 0) { throw "openssl ecparam failed" }
+if ($LASTEXITCODE -ne 0) { throw "openssl server key failed" }
 
-& $openssl req -new -x509 -sha256 -days 365 -key $keyPath -out $certPath -config $cfgPath
-if ($LASTEXITCODE -ne 0) { throw "openssl req failed" }
+& $openssl req -new -sha256 -key $keyPath -subj "/CN=PS5Buddy ($Ip)" -out $csrPath
+if ($LASTEXITCODE -ne 0) { throw "openssl server csr failed" }
 
-Remove-Item -Force $cfgPath -ErrorAction SilentlyContinue
-Write-Host "[PS5Buddy] Generated LAN TLS cert ($sanLine):"
-Write-Host "  Cert: $certPath"
-Write-Host "  Key:  $keyPath"
+& $openssl x509 -req -sha256 -days 365 -in $csrPath -CA $caCertPath -CAkey $caKeyPath -CAcreateserial -out $certPath -extfile $extPath
+if ($LASTEXITCODE -ne 0) { throw "openssl sign server cert failed" }
+
+Remove-Item -Force $caCfgPath, $csrPath, $extPath, (Join-Path $OutDir "ps5buddy-ca.srl") -ErrorAction SilentlyContinue
+Write-Host "[PS5Buddy] Generated Apple-iOS-ready Local CA + LAN TLS cert ($sanLine):"
+Write-Host "  iPhone CA: $caDerPath"
+Write-Host "  Cert:      $certPath"
+Write-Host "  Key:       $keyPath"

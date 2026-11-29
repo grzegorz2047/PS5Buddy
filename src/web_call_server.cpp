@@ -433,6 +433,7 @@ struct WebCallServer::Impl {
     WebCallConfig cfg;
     WebCallCallbacks cbs;
     std::string html_page;
+    std::string ca_cert_bytes;
     std::string lan_ip = "127.0.0.1";
 
     std::atomic<bool> running{false};
@@ -794,6 +795,21 @@ struct WebCallServer::Impl {
             }
         } else if (method == "GET" && (path == "/" || path == "/index.html" || path == "/phone")) {
             send_http_response(st, 200, "OK", "text/html; charset=utf-8", html_page);
+        } else if (method == "GET" && (path == "/ca.cer" || path == "/cert" || path == "/ca.crt")) {
+            if (!ca_cert_bytes.empty()) {
+                std::ostringstream oss;
+                oss << "HTTP/1.1 200 OK\r\n"
+                    << "Content-Type: application/x-x509-ca-cert\r\n"
+                    << "Content-Disposition: attachment; filename=\"PS5Buddy-CA.cer\"\r\n"
+                    << "Content-Length: " << ca_cert_bytes.size() << "\r\n"
+                    << "Cache-Control: no-store\r\n"
+                    << "Connection: close\r\n\r\n";
+                const std::string hdr = oss.str();
+                (void)st.write_all(reinterpret_cast<const uint8_t*>(hdr.data()), hdr.size());
+                (void)st.write_all(reinterpret_cast<const uint8_t*>(ca_cert_bytes.data()), ca_cert_bytes.size());
+            } else {
+                send_http_response(st, 404, "Not Found", "text/plain; charset=utf-8", "CA certificate not found");
+            }
         } else if (method == "GET" && path == "/api/status") {
             send_http_response(st, 200, "OK", "application/json; charset=utf-8", build_status_json());
         } else if (method == "GET" && path == "/favicon.ico") {
@@ -879,6 +895,17 @@ bool WebCallServer::start(const WebCallConfig& cfg, WebCallCallbacks cbs) {
 
     const uint16_t advertised_tls_port = impl_->https_active.load() ? cfg.https_port : 0;
     impl_->html_page = web_ui::build_web_call_html(cfg.bot_name, advertised_tls_port);
+
+    // Load DER Root CA cert (ca.cer) for 1-tap iPhone/Android profile install via GET /ca.cer
+    impl_->ca_cert_bytes.clear();
+    for (const auto& cand : {std::string("ca.cer"), cfg.cert_path}) {
+        const std::string resolved = resolve_asset_path(cand);
+        std::ifstream f(resolved, std::ios::binary);
+        if (f.good()) {
+            impl_->ca_cert_bytes.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+            if (!impl_->ca_cert_bytes.empty()) break;
+        }
+    }
 
     impl_->running.store(true);
     if (impl_->http_listen != kInvalidSock) {

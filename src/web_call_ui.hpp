@@ -145,8 +145,9 @@ inline const char* kHtmlPart2 = R"PS5HTML(<body>
 
   <div class="banner" id="httpsBanner">
     <div><strong>Wymagane HTTPS dla mikrofonu w telefonie.</strong><br>
-    Przeglądarka blokuje mikrofon na zwykłym HTTP. Otwórz bezpieczny adres i zaakceptuj certyfikat lokalny PS5:</div>
-    <a id="httpsLink" href="#">Otwórz HTTPS</a>
+    Na iPhonie pobierz jednorazowo certyfikat PS5 (Safari → Ustawienia → Zaufaj), a potem otwórz HTTPS:</div>
+    <a href="/ca.cer" style="background:#38bdf8;margin-right:8px">1. Pobierz certyfikat (iPhone)</a>
+    <a id="httpsLink" href="#">2. Otwórz HTTPS</a>
   </div>
 
   <div class="hero">

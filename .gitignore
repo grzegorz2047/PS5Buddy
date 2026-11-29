@@ -9,6 +9,7 @@ out/
 *.gguf
 *.wav
 *.crt
+*.cer
 *.key
 *.pem
 *.dll
