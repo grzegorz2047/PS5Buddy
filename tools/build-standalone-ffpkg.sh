@@ -119,53 +119,6 @@ if [ ! -f "$runtime_stage/speech.dll" ]; then
   fi
 fi
 
-# 2b. Bundle pinned llama.cpp Vulkan DLLs for local Cascade LLM (Bielik / Qwen3 / Gemma 3)
-if [ ! -f "$runtime_stage/llama.dll" ]; then
-  llama_zip="$wine_cache/${LLAMA_CPP_WIN_ZIP}"
-  download_checked "https://github.com/ggml-org/llama.cpp/releases/download/${LLAMA_CPP_TAG}/${LLAMA_CPP_WIN_ZIP}" \
-    "$llama_zip" "$LLAMA_CPP_WIN_SHA256"
-  llama_ext="$work/llama-extract"
-  rm -rf "$llama_ext"
-  unzip -q "$llama_zip" -d "$llama_ext"
-  for dll in llama.dll ggml.dll ggml-base.dll ggml-vulkan.dll ggml-cpu-haswell.dll ggml-cpu-x64.dll libomp.dll; do
-    found=$(find "$llama_ext" -name "$dll" -type f | head -n 1 || true)
-    [ -n "$found" ] || { echo "$dll not found inside ${LLAMA_CPP_WIN_ZIP}" >&2; exit 1; }
-    cp "$found" "$runtime_stage/$dll"
-  done
-  llama_lic=$(find "$llama_ext" -iname 'LICENSE*' -type f | head -n 1 || true)
-  if [ -n "$llama_lic" ]; then
-    mkdir -p "$runtime_stage/licenses"
-    cp "$llama_lic" "$runtime_stage/licenses/llama.cpp-LICENSE.txt"
-  fi
-fi
-
-# 2c. Bundle pinned sherpa-onnx v1.13.8 MT DLLs + espeak-ng-data for local Polish/EN Piper ONNX TTS
-if [ ! -f "$runtime_stage/sherpa-onnx-c-api.dll" ]; then
-  sherpa_tar="$wine_cache/${SHERPA_ONNX_WIN_TAR}"
-  download_checked "https://github.com/k2-fsa/sherpa-onnx/releases/download/${SHERPA_ONNX_TAG}/${SHERPA_ONNX_WIN_TAR}" \
-    "$sherpa_tar" "$SHERPA_ONNX_WIN_SHA256"
-  sherpa_ext="$work/sherpa-extract"
-  rm -rf "$sherpa_ext"
-  mkdir -p "$sherpa_ext"
-  tar -xjf "$sherpa_tar" -C "$sherpa_ext"
-  for dll in sherpa-onnx-c-api.dll onnxruntime.dll; do
-    found=$(find "$sherpa_ext" -name "$dll" -type f | head -n 1 || true)
-    [ -n "$found" ] || { echo "$dll not found inside ${SHERPA_ONNX_WIN_TAR}" >&2; exit 1; }
-    cp "$found" "$runtime_stage/$dll"
-  done
-fi
-if [ ! -d "$runtime_stage/espeak-ng-data" ]; then
-  espeak_zip="$wine_cache/${ESPEAK_NG_DATA_ZIP}"
-  download_checked "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/${ESPEAK_NG_DATA_ZIP}" \
-    "$espeak_zip" "$ESPEAK_NG_DATA_SHA256"
-  espeak_ext="$work/espeak-extract"
-  rm -rf "$espeak_ext"
-  unzip -q "$espeak_zip" -d "$espeak_ext"
-  found_espeak=$(find "$espeak_ext" -type d -name 'espeak-ng-data' | head -n 1 || true)
-  [ -n "$found_espeak" ] || { echo "espeak-ng-data directory not found inside ${ESPEAK_NG_DATA_ZIP}" >&2; exit 1; }
-  cp -a "$found_espeak" "$runtime_stage/espeak-ng-data"
-fi
-
 # 3. Native app boilerplate (app CRT + high-base ps5-native-tool) and PRX foundation
 foundation="$work/foundation"
 fetch_commit "$BOILERPLATE_REPO" "$BOILERPLATE_REV" "$foundation"

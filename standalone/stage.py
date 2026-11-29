@@ -26,17 +26,6 @@ OPENSSL_DLL_PAIRS = (
     ("libssl-3-x64.dll", "libcrypto-3-x64.dll"),
     ("libssl-4-x64.dll", "libcrypto-4-x64.dll"),
 )
-OPTIONAL_CASCADE_DLLS = (
-    "llama.dll",
-    "ggml.dll",
-    "ggml-base.dll",
-    "ggml-vulkan.dll",
-    "ggml-cpu-haswell.dll",
-    "ggml-cpu-x64.dll",
-    "libomp.dll",
-    "sherpa-onnx-c-api.dll",
-    "onnxruntime.dll",
-)
 RUNTIME_FILES = (
     *CORE_RUNTIME_FILES,
     "libssl-3-x64.dll",
@@ -46,18 +35,13 @@ RUNTIME_FILES = (
 
 def resolve_runtime_files(runtime: Path) -> tuple[str, ...]:
     require_files(runtime, CORE_RUNTIME_FILES)
-    found_pair = None
     for ssl_dll, crypto_dll in OPENSSL_DLL_PAIRS:
         if (runtime / ssl_dll).is_file() and (runtime / crypto_dll).is_file():
-            found_pair = (ssl_dll, crypto_dll)
-            break
-    if found_pair is None:
-        raise ValueError(
-            f"Missing OpenSSL DLL pair in {runtime} (expected libssl-3-x64.dll + libcrypto-3-x64.dll "
-            "or libssl-4-x64.dll + libcrypto-4-x64.dll)"
-        )
-    extras = tuple(name for name in OPTIONAL_CASCADE_DLLS if (runtime / name).is_file())
-    return (*CORE_RUNTIME_FILES, *found_pair, *extras)
+            return (*CORE_RUNTIME_FILES, ssl_dll, crypto_dll)
+    raise ValueError(
+        f"Missing OpenSSL DLL pair in {runtime} (expected libssl-3-x64.dll + libcrypto-3-x64.dll "
+        "or libssl-4-x64.dll + libcrypto-4-x64.dll)"
+    )
 
 
 def require_files(root: Path, names: tuple[str, ...]) -> None:
@@ -220,9 +204,6 @@ def stage(
         for name in runtime_files:
             shutil.copy2(runtime / name, app_dir / name)
         shutil.copy2(src_args, app_dir / APP_ARGS)
-        if (runtime / "espeak-ng-data").is_dir():
-            safe_tree(runtime / "espeak-ng-data")
-            shutil.copytree(runtime / "espeak-ng-data", app_dir / "espeak-ng-data", dirs_exist_ok=True)
 
         hashes = {}
         for item in sorted(app_dir.iterdir()):

@@ -1,8 +1,5 @@
 #include "ps5buddy/backend.hpp"
-#include "ps5buddy/local_llm.hpp"
-#include "ps5buddy/local_tts.hpp"
 #include "ps5buddy/model_manager.hpp"
-#include "ps5buddy/vk_shim.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -28,43 +25,343 @@ namespace ps5buddy {
 
 namespace {
 
-bool ends_with_ci(const std::string& s, const char* suf) {
-    const size_t n = std::strlen(suf);
-    if (s.size() < n) return false;
-    for (size_t i = 0; i < n; ++i) {
-        char a = s[s.size() - n + i];
-        char b = suf[i];
-        if (a >= 'A' && a <= 'Z') a = static_cast<char>(a - 'A' + 'a');
-        if (b >= 'A' && b <= 'Z') b = static_cast<char>(b - 'A' + 'a');
-        if (a != b) return false;
-    }
-    return true;
+#if defined(_WIN32)
+// Minimal Vulkan x64 ABI definitions + in-process IAT shim for speech.dll on PS5 prospero-win.
+// Mesa RADV 26.2.0 + Wine win32u expose VK_KHR_internally_synchronized_queues, which causes
+// ggml_vulkan to create queues with flag 0x4; Wine's device_find_queue() uses raw memcmp()
+// on VkDeviceQueueInfo2 (sensitive to flags/struct padding) and can return VK_NULL_HANDLE,
+// causing win32u_vkQueueSubmit to fault at address 0x8. Filtering that extension and zeroing
+// VkDeviceQueueInfo2 padding fixes queue resolution cleanly without modifying prospero-win.
+namespace vkshim {
+
+constexpr uint32_t kVkSuccess = 0;
+constexpr uint32_t kQueueCreateInternallySyncedBit = 0x00000004u;
+
+struct VkExtensionProperties {
+    char extensionName[256];
+    uint32_t specVersion;
+};
+static_assert(sizeof(VkExtensionProperties) == 260, "VkExtensionProperties size");
+
+struct VkDeviceQueueCreateInfo {
+    uint32_t sType;
+    const void* pNext;
+    uint32_t flags;
+    uint32_t queueFamilyIndex;
+    uint32_t queueCount;
+    const float* pQueuePriorities;
+};
+static_assert(sizeof(VkDeviceQueueCreateInfo) == 40, "VkDeviceQueueCreateInfo size");
+
+struct VkDeviceCreateInfo {
+    uint32_t sType;
+    const void* pNext;
+    uint32_t flags;
+    uint32_t queueCreateInfoCount;
+    const VkDeviceQueueCreateInfo* pQueueCreateInfos;
+    uint32_t enabledLayerCount;
+    const char* const* ppEnabledLayerNames;
+    uint32_t enabledExtensionCount;
+    const char* const* ppEnabledExtensionNames;
+    const void* pEnabledFeatures;
+};
+static_assert(sizeof(VkDeviceCreateInfo) == 72, "VkDeviceCreateInfo size");
+
+struct VkDeviceQueueInfo2 {
+    uint32_t sType;
+    const void* pNext;
+    uint32_t flags;
+    uint32_t queueFamilyIndex;
+    uint32_t queueIndex;
+};
+static_assert(sizeof(VkDeviceQueueInfo2) == 32, "VkDeviceQueueInfo2 size");
+
+struct VkSubmitInfo {
+    uint32_t sType;
+    const void* pNext;
+    uint32_t waitSemaphoreCount;
+    const uint64_t* pWaitSemaphores;
+    const uint32_t* pWaitDstStageMask;
+    uint32_t commandBufferCount;
+    void* const* pCommandBuffers;
+    uint32_t signalSemaphoreCount;
+    const uint64_t* pSignalSemaphores;
+};
+static_assert(sizeof(VkSubmitInfo) == 72, "VkSubmitInfo size");
+
+using PFN_vkVoidFunction = void (*)(void);
+using PFN_vkGetInstanceProcAddr = PFN_vkVoidFunction (*)(void*, const char*);
+using PFN_vkGetDeviceProcAddr = PFN_vkVoidFunction (*)(void*, const char*);
+using PFN_vkEnumerateDeviceExtensionProperties = int32_t (*)(void*, const char*, uint32_t*, VkExtensionProperties*);
+using PFN_vkCreateDevice = int32_t (*)(void*, const VkDeviceCreateInfo*, const void*, void**);
+using PFN_vkGetDeviceQueue = void (*)(void*, uint32_t, uint32_t, void**);
+using PFN_vkGetDeviceQueue2 = void (*)(void*, const VkDeviceQueueInfo2*, void**);
+using PFN_vkQueueSubmit = int32_t (*)(void*, uint32_t, const VkSubmitInfo*, uint64_t);
+
+PFN_vkGetInstanceProcAddr g_real_gipa = nullptr;
+PFN_vkGetDeviceProcAddr g_real_gdpa = nullptr;
+PFN_vkEnumerateDeviceExtensionProperties g_real_enum_dev_exts = nullptr;
+PFN_vkCreateDevice g_real_create_device = nullptr;
+PFN_vkGetDeviceQueue g_real_get_queue = nullptr;
+PFN_vkGetDeviceQueue2 g_real_get_queue2 = nullptr;
+PFN_vkQueueSubmit g_real_queue_submit = nullptr;
+std::atomic<uint64_t> g_submit_log_count{0};
+
+bool is_blocked_extension(const char* name) {
+    return name && std::strcmp(name, "VK_KHR_internally_synchronized_queues") == 0;
 }
 
-std::string build_cascade_system_prompt(const ModelTuningConfig& snap) {
-    const bool is_pl = (snap.language == "pl");
-    std::string sp;
-    if (is_pl) {
-        sp = "Jestes " + snap.bot_name + " - pomocnym, naturalnym towarzyszem rozmowy glosowej na konsoli PS5.";
-        if (!snap.other_name.empty()) sp += " Uzytkownik ma na imie " + snap.other_name + ".";
-        if (!snap.relationship.empty()) sp += " Wasza relacja: " + snap.relationship + ".";
-        if (!snap.situation.empty()) sp += " Kontekst: " + snap.situation + ".";
-        if (!snap.persona_prompt.empty()) sp += " Charakter: " + snap.persona_prompt + ".";
-        sp += " Odpowiadaj zawsze po polsku, naturalnie i zwiezle (1-3 krotkie zdania do przeczytania na glos), "
-              "bez markdownu, gwiazdek, wypunktowan ani emotikon.";
-    } else {
-        sp = "You are " + snap.bot_name + ", a natural spoken voice companion on PlayStation 5.";
-        if (!snap.other_name.empty()) sp += " The user's name is " + snap.other_name + ".";
-        if (!snap.relationship.empty()) sp += " Relationship: " + snap.relationship + ".";
-        if (!snap.situation.empty()) sp += " Situation: " + snap.situation + ".";
-        if (!snap.persona_prompt.empty()) sp += " Persona: " + snap.persona_prompt + ".";
-        if (!snap.language.empty() && snap.language != "auto") {
-            sp += " Always reply in language code '" + snap.language + "'.";
-        }
-        sp += " Keep every reply spoken, concise (1-3 short natural sentences), with no markdown, bullet points, or emojis.";
+int32_t shim_vkEnumerateDeviceExtensionProperties(
+    void* phys_dev, const char* layer_name, uint32_t* count_out, VkExtensionProperties* props_out) {
+    if (!g_real_enum_dev_exts || !count_out) return -1;
+    uint32_t raw_count = 0;
+    int32_t res = g_real_enum_dev_exts(phys_dev, layer_name, &raw_count, nullptr);
+    if (res != static_cast<int32_t>(kVkSuccess)) return res;
+
+    std::vector<VkExtensionProperties> raw(raw_count);
+    if (raw_count > 0) {
+        res = g_real_enum_dev_exts(phys_dev, layer_name, &raw_count, raw.data());
+        if (res < 0) return res;
+        raw.resize(raw_count);
     }
-    return sp;
+
+    std::vector<VkExtensionProperties> filtered;
+    filtered.reserve(raw.size());
+    bool stripped = false;
+    for (const auto& ext : raw) {
+        if (is_blocked_extension(ext.extensionName)) {
+            stripped = true;
+            continue;
+        }
+        filtered.push_back(ext);
+    }
+    if (stripped && !props_out) {
+        std::printf("[PS5Buddy][VkShim] Filtered VK_KHR_internally_synchronized_queues (%zu -> %zu exts)\n",
+                    raw.size(), filtered.size());
+        std::fflush(stdout);
+    }
+
+    if (!props_out) {
+        *count_out = static_cast<uint32_t>(filtered.size());
+        return static_cast<int32_t>(kVkSuccess);
+    }
+    const uint32_t copy_n = std::min<uint32_t>(*count_out, static_cast<uint32_t>(filtered.size()));
+    if (copy_n > 0) {
+        std::memcpy(props_out, filtered.data(), copy_n * sizeof(VkExtensionProperties));
+    }
+    const bool incomplete = (*count_out < filtered.size());
+    *count_out = copy_n;
+    return incomplete ? 5 /* VK_INCOMPLETE */ : static_cast<int32_t>(kVkSuccess);
 }
+
+int32_t shim_vkCreateDevice(
+    void* phys_dev, const VkDeviceCreateInfo* create_info, const void* alloc, void** dev_out) {
+    if (!g_real_create_device) return -1;
+    if (!create_info) return g_real_create_device(phys_dev, create_info, alloc, dev_out);
+
+    VkDeviceCreateInfo patched = *create_info;
+    std::vector<VkDeviceQueueCreateInfo> qinfos;
+    if (create_info->queueCreateInfoCount > 0 && create_info->pQueueCreateInfos) {
+        qinfos.assign(create_info->pQueueCreateInfos,
+                      create_info->pQueueCreateInfos + create_info->queueCreateInfoCount);
+        for (auto& q : qinfos) {
+            if (q.flags & kQueueCreateInternallySyncedBit) {
+                std::printf("[PS5Buddy][VkShim] Stripping internally_synchronized flag from queue family %u\n",
+                            q.queueFamilyIndex);
+                q.flags &= ~kQueueCreateInternallySyncedBit;
+            }
+            std::printf("[PS5Buddy][VkShim] vkCreateDevice queue: family=%u count=%u flags=0x%x\n",
+                        q.queueFamilyIndex, q.queueCount, q.flags);
+        }
+        patched.pQueueCreateInfos = qinfos.data();
+    }
+
+    std::vector<const char*> exts;
+    if (create_info->enabledExtensionCount > 0 && create_info->ppEnabledExtensionNames) {
+        exts.reserve(create_info->enabledExtensionCount);
+        for (uint32_t i = 0; i < create_info->enabledExtensionCount; ++i) {
+            const char* e = create_info->ppEnabledExtensionNames[i];
+            if (!is_blocked_extension(e)) exts.push_back(e);
+        }
+        patched.enabledExtensionCount = static_cast<uint32_t>(exts.size());
+        patched.ppEnabledExtensionNames = exts.empty() ? nullptr : exts.data();
+    }
+    std::fflush(stdout);
+
+    const int32_t rc = g_real_create_device(phys_dev, &patched, alloc, dev_out);
+    std::printf("[PS5Buddy][VkShim] vkCreateDevice -> rc=%d dev=%p (exts=%u)\n",
+                rc, dev_out ? *dev_out : nullptr, patched.enabledExtensionCount);
+    std::fflush(stdout);
+    return rc;
+}
+
+void shim_vkGetDeviceQueue(void* device, uint32_t family, uint32_t index, void** queue_out) {
+    if (queue_out) *queue_out = nullptr;
+    if (g_real_get_queue) {
+        g_real_get_queue(device, family, index, queue_out);
+    }
+    std::printf("[PS5Buddy][VkShim] vkGetDeviceQueue(fam=%u, idx=%u) -> %p\n",
+                family, index, queue_out ? *queue_out : nullptr);
+    std::fflush(stdout);
+}
+
+void shim_vkGetDeviceQueue2(void* device, const VkDeviceQueueInfo2* info_in, void** queue_out) {
+    if (queue_out) *queue_out = nullptr;
+    VkDeviceQueueInfo2 clean{};
+    std::memset(&clean, 0, sizeof(clean)); // Ensure struct padding bytes are strictly zero for Wine memcmp
+    if (info_in) {
+        clean.sType = info_in->sType;
+        clean.pNext = info_in->pNext;
+        clean.flags = info_in->flags & ~kQueueCreateInternallySyncedBit;
+        clean.queueFamilyIndex = info_in->queueFamilyIndex;
+        clean.queueIndex = info_in->queueIndex;
+    }
+    if (g_real_get_queue2) {
+        g_real_get_queue2(device, &clean, queue_out);
+    }
+    if (queue_out && !*queue_out && g_real_get_queue) {
+        std::printf("[PS5Buddy][VkShim] vkGetDeviceQueue2 returned NULL; falling back to vkGetDeviceQueue(fam=%u, idx=%u)\n",
+                    clean.queueFamilyIndex, clean.queueIndex);
+        g_real_get_queue(device, clean.queueFamilyIndex, clean.queueIndex, queue_out);
+    }
+    std::printf("[PS5Buddy][VkShim] vkGetDeviceQueue2(fam=%u, idx=%u, flags=0x%x) -> %p\n",
+                clean.queueFamilyIndex, clean.queueIndex, clean.flags, queue_out ? *queue_out : nullptr);
+    std::fflush(stdout);
+}
+
+int32_t shim_vkQueueSubmit(void* queue, uint32_t submit_count, const VkSubmitInfo* submits, uint64_t fence) {
+    const uint64_t n = g_submit_log_count.fetch_add(1);
+    bool suspicious = (!queue) || (submit_count > 0 && !submits);
+    if (!suspicious && submits) {
+        for (uint32_t i = 0; i < submit_count; ++i) {
+            if (submits[i].commandBufferCount > 0 &&
+                (!submits[i].pCommandBuffers || !submits[i].pCommandBuffers[0])) {
+                suspicious = true;
+            }
+        }
+    }
+    if (n < 3 || suspicious) {
+        uint32_t cbs = (submit_count > 0 && submits) ? submits[0].commandBufferCount : 0;
+        void* cb0 = (cbs > 0 && submits[0].pCommandBuffers) ? submits[0].pCommandBuffers[0] : nullptr;
+        uint32_t wsems = (submit_count > 0 && submits) ? submits[0].waitSemaphoreCount : 0;
+        uint32_t ssems = (submit_count > 0 && submits) ? submits[0].signalSemaphoreCount : 0;
+        std::printf("[PS5Buddy][VkShim] vkQueueSubmit#%llu: queue=%p count=%u cb0=%p(n=%u) wait=%u sig=%u fence=0x%llx\n",
+                    static_cast<unsigned long long>(n), queue, submit_count, cb0, cbs, wsems, ssems,
+                    static_cast<unsigned long long>(fence));
+        std::fflush(stdout);
+    }
+    return g_real_queue_submit ? g_real_queue_submit(queue, submit_count, submits, fence) : -1;
+}
+
+PFN_vkVoidFunction shim_vkGetDeviceProcAddr(void* device, const char* name);
+
+PFN_vkVoidFunction shim_vkGetInstanceProcAddr(void* instance, const char* name) {
+    if (!g_real_gipa || !name) return nullptr;
+    PFN_vkVoidFunction real_fn = g_real_gipa(instance, name);
+    if (!real_fn) return nullptr;
+    if (std::strcmp(name, "vkGetInstanceProcAddr") == 0) {
+        return reinterpret_cast<PFN_vkVoidFunction>(&shim_vkGetInstanceProcAddr);
+    }
+    if (std::strcmp(name, "vkGetDeviceProcAddr") == 0) {
+        g_real_gdpa = reinterpret_cast<PFN_vkGetDeviceProcAddr>(real_fn);
+        return reinterpret_cast<PFN_vkVoidFunction>(&shim_vkGetDeviceProcAddr);
+    }
+    if (std::strcmp(name, "vkEnumerateDeviceExtensionProperties") == 0) {
+        g_real_enum_dev_exts = reinterpret_cast<PFN_vkEnumerateDeviceExtensionProperties>(real_fn);
+        return reinterpret_cast<PFN_vkVoidFunction>(&shim_vkEnumerateDeviceExtensionProperties);
+    }
+    if (std::strcmp(name, "vkCreateDevice") == 0) {
+        g_real_create_device = reinterpret_cast<PFN_vkCreateDevice>(real_fn);
+        return reinterpret_cast<PFN_vkVoidFunction>(&shim_vkCreateDevice);
+    }
+    if (std::strcmp(name, "vkGetDeviceQueue") == 0) {
+        g_real_get_queue = reinterpret_cast<PFN_vkGetDeviceQueue>(real_fn);
+        return reinterpret_cast<PFN_vkVoidFunction>(&shim_vkGetDeviceQueue);
+    }
+    if (std::strcmp(name, "vkGetDeviceQueue2") == 0) {
+        g_real_get_queue2 = reinterpret_cast<PFN_vkGetDeviceQueue2>(real_fn);
+        return reinterpret_cast<PFN_vkVoidFunction>(&shim_vkGetDeviceQueue2);
+    }
+    if (std::strcmp(name, "vkQueueSubmit") == 0) {
+        g_real_queue_submit = reinterpret_cast<PFN_vkQueueSubmit>(real_fn);
+        return reinterpret_cast<PFN_vkVoidFunction>(&shim_vkQueueSubmit);
+    }
+    return real_fn;
+}
+
+PFN_vkVoidFunction shim_vkGetDeviceProcAddr(void* device, const char* name) {
+    if (!g_real_gdpa || !name) return nullptr;
+    PFN_vkVoidFunction real_fn = g_real_gdpa(device, name);
+    if (!real_fn) return nullptr;
+    if (std::strcmp(name, "vkGetDeviceQueue") == 0) {
+        g_real_get_queue = reinterpret_cast<PFN_vkGetDeviceQueue>(real_fn);
+        return reinterpret_cast<PFN_vkVoidFunction>(&shim_vkGetDeviceQueue);
+    }
+    if (std::strcmp(name, "vkGetDeviceQueue2") == 0) {
+        g_real_get_queue2 = reinterpret_cast<PFN_vkGetDeviceQueue2>(real_fn);
+        return reinterpret_cast<PFN_vkVoidFunction>(&shim_vkGetDeviceQueue2);
+    }
+    if (std::strcmp(name, "vkQueueSubmit") == 0) {
+        g_real_queue_submit = reinterpret_cast<PFN_vkQueueSubmit>(real_fn);
+        return reinterpret_cast<PFN_vkVoidFunction>(&shim_vkQueueSubmit);
+    }
+    return real_fn;
+}
+
+void install_iat_shim(HMODULE mod) {
+    if (!mod) return;
+    auto* base = reinterpret_cast<uint8_t*>(mod);
+    auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+    if (dos->e_magic != IMAGE_DOS_SIGNATURE) return;
+    auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(base + dos->e_lfanew);
+    if (nt->Signature != IMAGE_NT_SIGNATURE) return;
+
+    const auto& imp_dir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+    if (imp_dir.VirtualAddress == 0 || imp_dir.Size == 0) return;
+
+    int patched_count = 0;
+    auto* desc = reinterpret_cast<const IMAGE_IMPORT_DESCRIPTOR*>(base + imp_dir.VirtualAddress);
+    for (; desc->Name != 0; ++desc) {
+        const char* dll_name = reinterpret_cast<const char*>(base + desc->Name);
+        if (_stricmp(dll_name, "vulkan-1.dll") != 0) continue;
+
+        auto* orig_thunk = reinterpret_cast<const IMAGE_THUNK_DATA64*>(
+            base + (desc->OriginalFirstThunk ? desc->OriginalFirstThunk : desc->FirstThunk));
+        auto* iat_thunk = reinterpret_cast<IMAGE_THUNK_DATA64*>(base + desc->FirstThunk);
+
+        for (; orig_thunk->u1.AddressOfData != 0; ++orig_thunk, ++iat_thunk) {
+            if (IMAGE_SNAP_BY_ORDINAL64(orig_thunk->u1.Ordinal)) continue;
+            auto* by_name = reinterpret_cast<const IMAGE_IMPORT_BY_NAME*>(base + orig_thunk->u1.AddressOfData);
+            const char* fn_name = reinterpret_cast<const char*>(by_name->Name);
+
+            void* replacement = nullptr;
+            if (std::strcmp(fn_name, "vkGetInstanceProcAddr") == 0) {
+                g_real_gipa = reinterpret_cast<PFN_vkGetInstanceProcAddr>(iat_thunk->u1.Function);
+                replacement = reinterpret_cast<void*>(&shim_vkGetInstanceProcAddr);
+            } else if (std::strcmp(fn_name, "vkGetDeviceProcAddr") == 0) {
+                g_real_gdpa = reinterpret_cast<PFN_vkGetDeviceProcAddr>(iat_thunk->u1.Function);
+                replacement = reinterpret_cast<void*>(&shim_vkGetDeviceProcAddr);
+            }
+
+            if (replacement) {
+                DWORD old_prot = 0;
+                if (VirtualProtect(&iat_thunk->u1.Function, sizeof(ULONGLONG), PAGE_READWRITE, &old_prot)) {
+                    iat_thunk->u1.Function = reinterpret_cast<ULONGLONG>(replacement);
+                    VirtualProtect(&iat_thunk->u1.Function, sizeof(ULONGLONG), old_prot, &old_prot);
+                    ++patched_count;
+                }
+            }
+        }
+    }
+    if (patched_count > 0) {
+        std::printf("[PS5Buddy][VkShim] Installed speech.dll vulkan-1.dll IAT compatibility shim (%d hooks)\n",
+                    patched_count);
+        std::fflush(stdout);
+    }
+}
+
+} // namespace vkshim
+#endif
 
 // Exact C API v4.2/v4.3 definitions from nyosegawa/speech.cpp `speech.h`.
 // Loaded dynamically at runtime from `speech.dll` (Windows / PS5 prospero-win Wine) or `libspeech.so` (Linux)
@@ -83,7 +380,6 @@ constexpr int kSpeechDevIgpu = 2;
 constexpr int kOptVoice         = 0;
 constexpr int kOptLanguage      = 1;
 constexpr int kOptSeed          = 2;
-constexpr int kOptSpeed         = 3;
 constexpr int kOptMaxSeconds    = 7;
 constexpr int kOptTopK          = 12;
 constexpr int kOptTopP          = 13;
@@ -106,7 +402,6 @@ struct speech_dialogue;
 struct speech_result;
 
 using speech_dialogue_callback = int (*)(const float* samples, size_t n_samples, const char* text, void* user_data);
-using speech_audio_callback = int (*)(const float* samples, size_t n_samples, void* user_data);
 
 struct SpeechApi {
     const char* (*version)(void) = nullptr;
@@ -131,14 +426,11 @@ struct SpeechApi {
 
     speech_status (*request_new)(speech_model*, speech_request**) = nullptr;
     void (*request_free)(speech_request*) = nullptr;
-    speech_status (*request_set_text)(speech_request*, const char*) = nullptr;
     speech_status (*request_set_audio)(speech_request*, const float*, size_t, int) = nullptr;
     speech_status (*request_set_string)(speech_request*, int, const char*) = nullptr;
     speech_status (*request_set_int)(speech_request*, int, int64_t) = nullptr;
     speech_status (*request_set_float)(speech_request*, int, double) = nullptr;
     speech_status (*request_set_bool)(speech_request*, int, int) = nullptr;
-    void (*request_cancel)(speech_request*) = nullptr;
-    speech_status (*synthesize)(speech_request*, speech_audio_callback, void*) = nullptr;
     speech_status (*transcribe)(speech_request*) = nullptr;
     const speech_result* (*request_result)(const speech_request*) = nullptr;
     const char* (*result_text)(const speech_result*) = nullptr;
@@ -191,7 +483,7 @@ struct SpeechApi {
             lib = LoadLibraryA(p.c_str());
             if (lib) {
                 std::printf("[PS5Buddy][Embedded] Loaded %s\n", p.c_str());
-                (void)install_ps5_vkshim(lib, "speech.dll");
+                vkshim::install_iat_shim(lib);
                 break;
             }
         }
@@ -236,13 +528,10 @@ struct SpeechApi {
             load_sym("speech_dialogue_free", dialogue_free) &&
             load_sym("speech_dialogue_push", dialogue_push);
 
-        // Optional ASR, TTS, voice-cloning & threading symbols
+        // Optional ASR, voice-cloning & threading symbols for live user transcription & voice lock
         (void)load_sym("speech_load_params_set_threads", load_params_set_threads);
         (void)load_sym("speech_voice_add", voice_add);
-        (void)load_sym("speech_request_set_text", request_set_text);
         (void)load_sym("speech_request_set_audio", request_set_audio);
-        (void)load_sym("speech_request_cancel", request_cancel);
-        (void)load_sym("speech_synthesize", synthesize);
         (void)load_sym("speech_transcribe", transcribe);
         (void)load_sym("speech_request_result", request_result);
         (void)load_sym("speech_result_text", result_text);
@@ -271,7 +560,6 @@ struct SpeechApi {
 class EmbeddedSpeechBackend final : public IDialogueBackend {
 public:
     explicit EmbeddedSpeechBackend(DaemonConfig cfg) : cfg_(std::move(cfg)) {
-        cascade_mode_.store(cfg_.engine_mode == "cascade", std::memory_order_relaxed);
         mic_agc_max_gain_.store(std::clamp(cfg_.mic_agc_max_gain, 1.0f, 6.5f), std::memory_order_relaxed);
         idle_reset_seconds_.store(std::max(0, cfg_.idle_reset_seconds), std::memory_order_relaxed);
         vad_energy_threshold_.store(std::max(0.003f, cfg_.vad_energy_threshold), std::memory_order_relaxed);
@@ -307,7 +595,6 @@ public:
 
     void stop() override {
         running_.store(false);
-        cascade_cancel_.store(true, std::memory_order_release);
         queue_cv_.notify_all();
         asr_cv_.notify_all();
         if (asr_worker_.joinable()) {
@@ -317,7 +604,6 @@ public:
             worker_.join();
         }
         unload_model_and_dialogue();
-        unload_cascade_models();
         if (asr_model_) {
             api_.model_free(asr_model_);
             asr_model_ = nullptr;
@@ -367,17 +653,6 @@ public:
             }
         }
 
-        // Barge-in cancellation in Cascade mode: if user speaks while AI is generating/speaking, stop immediately
-        if (cascade_mode_.load(std::memory_order_relaxed)) {
-            if (speech_detected && cascade_busy_.load(std::memory_order_relaxed)) {
-                cascade_cancel_.store(true, std::memory_order_release);
-            }
-            if (asr_ready_.load(std::memory_order_relaxed)) {
-                feed_asr_vad_frame(f32, speech_detected || rms >= std::max(0.008f, agc_floor));
-            }
-            return true;
-        }
-
         // Feed optional companion Qwen3-ASR utterance buffer for live "You:" HUD transcription
         if (asr_ready_.load(std::memory_order_relaxed)) {
             feed_asr_vad_frame(f32, speech_detected || rms >= std::max(0.008f, agc_floor));
@@ -414,7 +689,6 @@ public:
     }
 
     void reset_session() override {
-        cascade_cancel_.store(true, std::memory_order_release);
         reset_requested_.store(true, std::memory_order_release);
         queue_cv_.notify_all();
     }
@@ -425,7 +699,6 @@ public:
             const ModelTuningConfig saved = model_mgr_->tuning();
             std::lock_guard<std::mutex> lk(path_mutex_);
             cfg_.apply_tuning(saved);
-            cascade_mode_.store(saved.engine_mode == "cascade", std::memory_order_release);
             mic_agc_max_gain_.store(saved.mic_agc_max_gain, std::memory_order_relaxed);
             idle_reset_seconds_.store(saved.idle_reset_seconds, std::memory_order_relaxed);
             vad_energy_threshold_.store(saved.vad_energy_threshold, std::memory_order_relaxed);
@@ -438,7 +711,7 @@ public:
             std::lock_guard<std::mutex> lk(path_mutex_);
             cfg_.language = lang_code;
         }
-        std::printf("[PS5Buddy][Embedded] Language changed -> '%s'; updating dialogue session...\n",
+        std::printf("[PS5Buddy][Embedded] Language changed -> '%s'; restarting Haru-4B dialogue session...\n",
                     lang_code.c_str());
         std::fflush(stdout);
         reset_session();
@@ -450,12 +723,8 @@ public:
         vad_energy_threshold_.store(t.vad_energy_threshold, std::memory_order_relaxed);
 
         bool need_session_restart = false;
-        bool mode_changed = false;
-        bool llm_ctx_changed = false;
         {
             std::lock_guard<std::mutex> lk(path_mutex_);
-            mode_changed = (cfg_.engine_mode != t.engine_mode);
-            llm_ctx_changed = (cfg_.llm_ctx_size != t.llm_ctx_size);
             const bool voice_changed =
                 (cfg_.voice_path != t.voice_path) ||
                 (!t.voice_path.empty() && last_voice_revision_ != t.voice_revision);
@@ -483,20 +752,7 @@ public:
                 voice_dirty_.store(true, std::memory_order_release);
             }
         }
-        if (mode_changed) {
-            const bool to_cascade = (t.engine_mode == "cascade");
-            std::printf("[PS5Buddy][Embedded] Switching engine mode -> %s\n",
-                        to_cascade ? "CASCADE (ASR -> LLM -> TTS)" : "HARU-4B (Full-Duplex)");
-            std::fflush(stdout);
-            cascade_mode_.store(to_cascade, std::memory_order_release);
-            cascade_cancel_.store(true, std::memory_order_release);
-            mode_switch_requested_.store(true, std::memory_order_release);
-            queue_cv_.notify_all();
-            asr_cv_.notify_all();
-        } else if (llm_ctx_changed && cascade_mode_.load(std::memory_order_acquire)) {
-            llm_reload_requested_.store(true, std::memory_order_release);
-            queue_cv_.notify_all();
-        } else if (need_session_restart && !cascade_mode_.load(std::memory_order_acquire)) {
+        if (need_session_restart) {
             std::printf("[PS5Buddy][Embedded] Tuning updated; restarting Haru-4B dialogue session...\n");
             std::fflush(stdout);
             reset_session();
@@ -511,27 +767,13 @@ public:
             }
             haru_reload_requested_.store(true, std::memory_order_release);
             queue_cv_.notify_all();
-        } else if (slot == ModelSlot::Asr) {
+        } else {
             {
                 std::lock_guard<std::mutex> lk(path_mutex_);
                 if (!resolved_path.empty()) cfg_.asr_model_path = resolved_path;
             }
             asr_reload_requested_.store(true, std::memory_order_release);
             asr_cv_.notify_all();
-        } else if (slot == ModelSlot::Llm) {
-            {
-                std::lock_guard<std::mutex> lk(path_mutex_);
-                if (!resolved_path.empty()) cfg_.llm_model_path = resolved_path;
-            }
-            llm_reload_requested_.store(true, std::memory_order_release);
-            queue_cv_.notify_all();
-        } else if (slot == ModelSlot::Tts) {
-            {
-                std::lock_guard<std::mutex> lk(path_mutex_);
-                if (!resolved_path.empty()) cfg_.tts_model_path = resolved_path;
-            }
-            tts_reload_requested_.store(true, std::memory_order_release);
-            queue_cv_.notify_all();
         }
     }
 
@@ -620,10 +862,7 @@ private:
         std::string configured;
         {
             std::lock_guard<std::mutex> lk(path_mutex_);
-            if (slot == ModelSlot::Haru) configured = cfg_.model_path;
-            else if (slot == ModelSlot::Asr) configured = cfg_.asr_model_path;
-            else if (slot == ModelSlot::Llm) configured = cfg_.llm_model_path;
-            else configured = cfg_.tts_model_path;
+            configured = (slot == ModelSlot::Haru) ? cfg_.model_path : cfg_.asr_model_path;
         }
         if (model_mgr_) {
             return model_mgr_->resolve_model_path(slot, configured.empty() ? "auto" : configured);
@@ -721,13 +960,11 @@ private:
         if (!active_voice_name.empty()) {
             opt_str(kOptVoice, active_voice_name);
         }
-        // Haru-4B does not declare Polish ("pl"); fall back safely to English when user switches back from Cascade PL.
-        const std::string haru_lang = (snap.language == "pl") ? "en" : snap.language;
-        opt_str(kOptLanguage, haru_lang);
+        opt_str(kOptLanguage, snap.language);
 
         // Haru-4B requires an explicit language whenever character card fields are passed;
         // sending card fields alongside language="auto" is rejected by speech.cpp with InvalidArgument.
-        const bool card_allowed = (!haru_lang.empty() && haru_lang != "auto");
+        const bool card_allowed = (!snap.language.empty() && snap.language != "auto");
         if (card_allowed) {
             opt_str(kOptName, snap.bot_name);
             opt_str(kOptGender, snap.bot_gender);
@@ -797,325 +1034,10 @@ private:
         }
     }
 
-    void unload_cascade_tts() {
-        piper_tts_.unload();
-        if (speech_tts_model_) {
-            api_.model_free(speech_tts_model_);
-            speech_tts_model_ = nullptr;
-        }
-        loaded_tts_path_.clear();
-        if (model_mgr_) {
-            model_mgr_->set_loaded_state(ModelSlot::Tts, false);
-        }
-    }
-
-    void unload_cascade_models() {
-        llm_engine_.unload();
-        if (model_mgr_) {
-            model_mgr_->set_loaded_state(ModelSlot::Llm, false);
-        }
-        unload_cascade_tts();
-    }
-
-    bool load_cascade_llm() {
-        const std::string path = resolve_effective_path(ModelSlot::Llm);
-        if (path.empty()) return false;
-        int ctx_size = 4096;
-        bool use_gpu = true;
-        {
-            std::lock_guard<std::mutex> lk(path_mutex_);
-            ctx_size = cfg_.llm_ctx_size;
-            use_gpu = cfg_.prefer_vulkan;
-        }
-        std::string err;
-        if (!llm_engine_.load(path, use_gpu ? -1 : 0, ctx_size, &err)) {
-            std::fprintf(stderr, "[PS5Buddy][Cascade] LLM load failed: %s\n", err.c_str());
-            std::fflush(stderr);
-            if (model_mgr_) model_mgr_->set_loaded_state(ModelSlot::Llm, false);
-            return false;
-        }
-        if (model_mgr_) model_mgr_->set_loaded_state(ModelSlot::Llm, true, path);
-        return true;
-    }
-
-    bool load_cascade_tts() {
-        const std::string path = resolve_effective_path(ModelSlot::Tts);
-        if (path.empty()) return false;
-        unload_cascade_tts();
-
-        if (ends_with_ci(path, ".onnx")) {
-            std::string err;
-            if (!piper_tts_.load(path, &err)) {
-                std::fprintf(stderr, "[PS5Buddy][Cascade] Piper TTS load failed: %s\n", err.c_str());
-                std::fflush(stderr);
-                return false;
-            }
-            loaded_tts_path_ = path;
-            if (model_mgr_) model_mgr_->set_loaded_state(ModelSlot::Tts, true, path);
-            return true;
-        }
-
-        // GGUF TTS (e.g. Qwen3-TTS-0.6B/1.7B) via speech.dll (runs on CPU so GPU stays 100% free for LLM)
-        if (!api_.synthesize || !api_.request_set_text) {
-            std::fprintf(stderr, "[PS5Buddy][Cascade] speech.dll missing speech_synthesize for GGUF TTS\n");
-            std::fflush(stderr);
-            return false;
-        }
-        speech_load_params* params = nullptr;
-        if (api_.load_params_new(&params) != kSpeechOk) return false;
-        (void)api_.load_params_set_device(params, "cpu");
-        if (api_.load_params_set_threads) (void)api_.load_params_set_threads(params, 6);
-        (void)api_.load_params_set_warmup(params, 0);
-
-        std::printf("[PS5Buddy][Cascade] Loading Qwen3-TTS '%s' on cpu ...\n", path.c_str());
-        std::fflush(stdout);
-        const auto t0 = std::chrono::steady_clock::now();
-        const speech_status st = api_.model_load(path.c_str(), params, &speech_tts_model_);
-        api_.load_params_free(params);
-        if (st != kSpeechOk || !speech_tts_model_) {
-            std::fprintf(stderr, "[PS5Buddy][Cascade] Qwen3-TTS load failed (%s): %s\n",
-                         api_.status_name(st), api_.last_error());
-            speech_tts_model_ = nullptr;
-            return false;
-        }
-        const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-                            std::chrono::steady_clock::now() - t0).count();
-        std::printf("[PS5Buddy][Cascade] Qwen3-TTS ready in %.2f s!\n", static_cast<double>(ms) / 1000.0);
-        std::fflush(stdout);
-        loaded_tts_path_ = path;
-        if (model_mgr_) model_mgr_->set_loaded_state(ModelSlot::Tts, true, path);
-        return true;
-    }
-
-    static int on_speech_tts_chunk(const float* samples, size_t n_samples, void* user_data) {
-        auto* self = static_cast<EmbeddedSpeechBackend*>(user_data);
-        if (!self || !self->running_.load() || self->cascade_cancel_.load(std::memory_order_acquire)) {
-            return 1; // Cancel immediately on barge-in or stop
-        }
-        if (samples && n_samples > 0 && self->on_audio_out_) {
-            self->pcm_out_scratch_.resize(n_samples);
-            for (size_t i = 0; i < n_samples; ++i) {
-                const float clamped = std::clamp(samples[i], -1.0f, 1.0f);
-                self->pcm_out_scratch_[i] = static_cast<int16_t>(std::lrintf(clamped * 32767.0f));
-            }
-            self->on_audio_out_(self->pcm_out_scratch_.data(), self->pcm_out_scratch_.size());
-        }
-        return 0;
-    }
-
-    void speak_cascade_sentence(const std::string& sentence, const ModelTuningConfig& snap) {
-        const std::string clean = LocalLlmEngine::strip_think_and_markdown(sentence);
-        if (clean.empty() || cascade_cancel_.load(std::memory_order_acquire)) return;
-
-        if (piper_tts_.is_loaded()) {
-            std::string err;
-            (void)piper_tts_.synthesize(
-                clean, snap.tts_speed, &cascade_cancel_,
-                [this](const int16_t* pcm, size_t n) {
-                    if (on_audio_out_) on_audio_out_(pcm, n);
-                },
-                &err);
-            return;
-        }
-
-        if (speech_tts_model_ && api_.synthesize && api_.request_set_text) {
-            speech_request* req = nullptr;
-            if (api_.request_new(speech_tts_model_, &req) != kSpeechOk || !req) return;
-            (void)api_.request_set_text(req, clean.c_str());
-            if (!snap.tts_voice.empty()) {
-                (void)api_.request_set_string(req, kOptVoice, snap.tts_voice.c_str());
-            }
-            // Qwen3-TTS supports de, en, es, fr, it, ja, ko, pt, ru, zh (not pl -> pass auto)
-            if (!snap.language.empty() && snap.language != "auto" && snap.language != "pl") {
-                (void)api_.request_set_string(req, kOptLanguage, snap.language.c_str());
-            }
-            (void)api_.request_set_float(req, kOptSpeed, static_cast<double>(snap.tts_speed));
-            (void)api_.synthesize(req, &EmbeddedSpeechBackend::on_speech_tts_chunk, this);
-            api_.request_free(req);
-        }
-    }
-
-    void run_cascade_mode_loop() {
-        unload_model_and_dialogue();
-        bool warned_llm = false;
-        bool warned_tts = false;
-
-        auto ensure_cascade_ready = [&]() -> bool {
-            while (running_.load() && !mode_switch_requested_.load(std::memory_order_acquire)) {
-                llm_reload_requested_.store(false, std::memory_order_relaxed);
-                if (load_cascade_llm()) {
-                    if (!load_cascade_tts() && !warned_tts) {
-                        warned_tts = true;
-                        std::printf("[PS5Buddy][Cascade] TTS model not installed yet (text replies work; download Piper PL or Qwen3-TTS in Modele for voice!)\n");
-                        std::fflush(stdout);
-                    }
-                    return true;
-                }
-                if (!warned_llm) {
-                    warned_llm = true;
-                    std::printf("[PS5Buddy][Cascade] Waiting for Cascade LLM GGUF (download Bielik / Qwen3 / Gemma 3 via Phone -> Modele)...\n");
-                    std::fflush(stdout);
-                }
-                set_state(BackendState::Connecting);
-                std::unique_lock<std::mutex> lock(queue_mutex_);
-                queue_cv_.wait_for(lock, std::chrono::milliseconds(1500), [this]() {
-                    return !running_.load() ||
-                           mode_switch_requested_.load(std::memory_order_acquire) ||
-                           llm_reload_requested_.load(std::memory_order_acquire);
-                });
-            }
-            return false;
-        };
-
-        if (!ensure_cascade_ready()) {
-            unload_cascade_models();
-            return;
-        }
-        set_state(BackendState::Ready);
-
-        while (running_.load() && !mode_switch_requested_.load(std::memory_order_acquire)) {
-            if (low_memory_.load()) {
-                unload_cascade_models();
-                set_state(BackendState::StandbyLowMemory);
-                while (running_.load() && low_memory_.load() && !mode_switch_requested_.load(std::memory_order_acquire)) {
-                    std::this_thread::sleep_for(std::chrono::milliseconds(200));
-                }
-                if (!running_.load() || mode_switch_requested_.load(std::memory_order_acquire)) break;
-                set_state(BackendState::Connecting);
-                if (!ensure_cascade_ready()) break;
-                set_state(BackendState::Ready);
-                continue;
-            }
-
-            if (llm_reload_requested_.exchange(false, std::memory_order_acq_rel)) {
-                set_state(BackendState::Connecting);
-                if (!ensure_cascade_ready()) break;
-                set_state(BackendState::Ready);
-                continue;
-            }
-
-            if (tts_reload_requested_.exchange(false, std::memory_order_acq_rel) ||
-                (!piper_tts_.is_loaded() && !speech_tts_model_ && !resolve_effective_path(ModelSlot::Tts).empty())) {
-                (void)load_cascade_tts();
-            }
-
-            if (reset_requested_.exchange(false, std::memory_order_acq_rel)) {
-                cascade_history_.clear();
-                {
-                    std::lock_guard<std::mutex> lk(queue_mutex_);
-                    cascade_text_queue_.clear();
-                }
-                std::printf("[PS5Buddy][Cascade] Conversation history cleared.\n");
-                std::fflush(stdout);
-                continue;
-            }
-
-            std::string user_text;
-            {
-                std::unique_lock<std::mutex> lock(queue_mutex_);
-                queue_cv_.wait_for(lock, std::chrono::milliseconds(150), [this]() {
-                    return !running_.load() || low_memory_.load() ||
-                           mode_switch_requested_.load(std::memory_order_acquire) ||
-                           llm_reload_requested_.load(std::memory_order_acquire) ||
-                           tts_reload_requested_.load(std::memory_order_acquire) ||
-                           reset_requested_.load(std::memory_order_acquire) ||
-                           !cascade_text_queue_.empty();
-                });
-                if (!running_.load() || low_memory_.load() ||
-                    mode_switch_requested_.load(std::memory_order_acquire) ||
-                    llm_reload_requested_.load(std::memory_order_acquire) ||
-                    reset_requested_.load(std::memory_order_acquire)) {
-                    continue;
-                }
-                if (cascade_text_queue_.empty()) continue;
-                user_text = std::move(cascade_text_queue_.front());
-                cascade_text_queue_.pop_front();
-            }
-
-            if (user_text.size() < 2) continue;
-
-            ModelTuningConfig snap;
-            {
-                std::lock_guard<std::mutex> lk(path_mutex_);
-                snap = cfg_.to_tuning();
-            }
-            cascade_history_.push_back({"user", user_text});
-            while (cascade_history_.size() > 24) {
-                cascade_history_.erase(cascade_history_.begin());
-            }
-
-            const std::string sys_prompt = build_cascade_system_prompt(snap);
-            cascade_cancel_.store(false, std::memory_order_release);
-            cascade_busy_.store(true, std::memory_order_release);
-
-            const auto t0 = std::chrono::steady_clock::now();
-            std::string sentence_buf;
-            std::string spoken_acc;
-            std::string llm_err;
-
-            const std::string full_reply = llm_engine_.generate_reply(
-                sys_prompt, cascade_history_,
-                snap.temperature, snap.top_k, snap.top_p, snap.llm_max_tokens, snap.seed,
-                &cascade_cancel_,
-                [&](const std::string& piece) -> bool {
-                    if (!running_.load() || cascade_cancel_.load(std::memory_order_acquire)) return false;
-                    sentence_buf += piece;
-                    // Flush complete sentence early for low-latency streaming voice replies!
-                    const size_t n = sentence_buf.size();
-                    if (n >= 24) {
-                        const char last = sentence_buf.back();
-                        if (last == '.' || last == '!' || last == '?' || last == '\n') {
-                            const std::string clean_s = LocalLlmEngine::strip_think_and_markdown(sentence_buf);
-                            sentence_buf.clear();
-                            if (!clean_s.empty()) {
-                                if (!spoken_acc.empty()) spoken_acc.push_back(' ');
-                                spoken_acc += clean_s;
-                                if (on_text_out_) on_text_out_(" " + clean_s);
-                                speak_cascade_sentence(clean_s, snap);
-                            }
-                        }
-                    }
-                    return !cascade_cancel_.load(std::memory_order_acquire);
-                },
-                &llm_err);
-
-            if (!sentence_buf.empty() && !cascade_cancel_.load(std::memory_order_acquire)) {
-                const std::string clean_tail = LocalLlmEngine::strip_think_and_markdown(sentence_buf);
-                if (!clean_tail.empty()) {
-                    if (!spoken_acc.empty()) spoken_acc.push_back(' ');
-                    spoken_acc += clean_tail;
-                    if (on_text_out_) on_text_out_(" " + clean_tail);
-                    speak_cascade_sentence(clean_tail, snap);
-                }
-            } else if (spoken_acc.empty() && !full_reply.empty() && !cascade_cancel_.load(std::memory_order_acquire)) {
-                spoken_acc = full_reply;
-                if (on_text_out_) on_text_out_(" " + full_reply);
-                speak_cascade_sentence(full_reply, snap);
-            }
-
-            cascade_busy_.store(false, std::memory_order_release);
-            const double ms = std::chrono::duration<double, std::milli>(
-                                  std::chrono::steady_clock::now() - t0).count();
-            avg_ms_.store(ms, std::memory_order_relaxed);
-
-            if (!llm_err.empty()) {
-                std::fprintf(stderr, "[PS5Buddy][Cascade] LLM error: %s\n", llm_err.c_str());
-                std::fflush(stderr);
-            } else if (!spoken_acc.empty()) {
-                cascade_history_.push_back({"assistant", spoken_acc});
-                std::printf("[PS5Buddy][Cascade] Turn done in %.0f ms: %s\n", ms, spoken_acc.c_str());
-                std::fflush(stdout);
-            }
-        }
-
-        unload_cascade_models();
-    }
-
-    void run_haru_mode_loop() {
-        unload_cascade_models();
+    void inference_loop() {
         auto wait_and_load_haru = [&]() -> bool {
             bool warned_missing = false;
-            while (running_.load() && !mode_switch_requested_.load(std::memory_order_acquire)) {
+            while (running_.load()) {
                 haru_reload_requested_.store(false, std::memory_order_relaxed);
                 const std::string path = resolve_effective_path(ModelSlot::Haru);
                 if (!path.empty()) {
@@ -1131,16 +1053,14 @@ private:
                 set_state(BackendState::Connecting);
                 std::unique_lock<std::mutex> lock(queue_mutex_);
                 queue_cv_.wait_for(lock, std::chrono::milliseconds(1500), [this]() {
-                    return !running_.load() ||
-                           mode_switch_requested_.load(std::memory_order_acquire) ||
-                           haru_reload_requested_.load(std::memory_order_acquire);
+                    return !running_.load() || haru_reload_requested_.load(std::memory_order_acquire);
                 });
             }
             return false;
         };
 
         if (!wait_and_load_haru()) {
-            unload_model_and_dialogue();
+            set_state(BackendState::Disconnected);
             return;
         }
         set_state(BackendState::Ready);
@@ -1149,7 +1069,7 @@ private:
         double sum_ms = 0.0;
         double max_ms = 0.0;
 
-        while (running_.load() && !mode_switch_requested_.load(std::memory_order_acquire)) {
+        while (running_.load()) {
             if (haru_reload_requested_.exchange(false, std::memory_order_acq_rel)) {
                 {
                     std::lock_guard<std::mutex> lock(queue_mutex_);
@@ -1157,7 +1077,10 @@ private:
                 }
                 set_state(BackendState::Connecting);
                 unload_model_and_dialogue();
-                if (!wait_and_load_haru()) break;
+                if (!wait_and_load_haru()) {
+                    set_state(BackendState::Disconnected);
+                    break;
+                }
                 set_state(BackendState::Ready);
                 continue;
             }
@@ -1165,12 +1088,15 @@ private:
             if (low_memory_.load()) {
                 unload_model_and_dialogue();
                 set_state(BackendState::StandbyLowMemory);
-                while (running_.load() && low_memory_.load() && !mode_switch_requested_.load(std::memory_order_acquire)) {
+                while (running_.load() && low_memory_.load()) {
                     std::this_thread::sleep_for(std::chrono::milliseconds(200));
                 }
-                if (!running_.load() || mode_switch_requested_.load(std::memory_order_acquire)) break;
+                if (!running_.load()) break;
                 set_state(BackendState::Connecting);
-                if (!wait_and_load_haru()) break;
+                if (!wait_and_load_haru()) {
+                    set_state(BackendState::Disconnected);
+                    break;
+                }
                 set_state(BackendState::Ready);
                 continue;
             }
@@ -1196,12 +1122,10 @@ private:
                 std::unique_lock<std::mutex> lock(queue_mutex_);
                 queue_cv_.wait_for(lock, std::chrono::milliseconds(50), [this]() {
                     return !running_.load() || low_memory_.load() ||
-                           mode_switch_requested_.load(std::memory_order_acquire) ||
                            haru_reload_requested_.load(std::memory_order_acquire) ||
                            reset_requested_.load(std::memory_order_acquire) || !in_queue_.empty();
                 });
                 if (!running_.load() || low_memory_.load() ||
-                    mode_switch_requested_.load(std::memory_order_acquire) ||
                     haru_reload_requested_.load(std::memory_order_acquire) ||
                     reset_requested_.load(std::memory_order_acquire)) continue;
                 if (in_queue_.empty()) continue;
@@ -1247,23 +1171,6 @@ private:
             std::fflush(stdout);
         }
         unload_model_and_dialogue();
-    }
-
-    void inference_loop() {
-        while (running_.load()) {
-            mode_switch_requested_.store(false, std::memory_order_acq_rel);
-            if (cascade_mode_.load(std::memory_order_acquire)) {
-                run_cascade_mode_loop();
-            } else {
-                run_haru_mode_loop();
-            }
-            if (!running_.load()) break;
-            if (!mode_switch_requested_.load(std::memory_order_acquire)) {
-                // Fatal error in active mode; wait briefly before exiting or switching
-                break;
-            }
-        }
-        set_state(BackendState::Disconnected);
     }
 
     void feed_asr_vad_frame(const std::vector<float>& f32, bool active) {
@@ -1369,9 +1276,8 @@ private:
             return true;
         };
 
-        // Wait briefly so Haru-4B finishes its Vulkan load first without I/O contention (skip in Cascade mode)
-        for (int i = 0; i < 120 && running_.load() && !cascade_mode_.load(std::memory_order_acquire) &&
-                        state_.load() != BackendState::Ready; ++i) {
+        // Wait briefly so Haru-4B finishes its Vulkan load first without I/O contention
+        for (int i = 0; i < 120 && running_.load() && state_.load() != BackendState::Ready; ++i) {
             std::this_thread::sleep_for(std::chrono::milliseconds(100));
         }
         if (!running_.load()) return;
@@ -1425,20 +1331,8 @@ private:
                         while (!clean.empty() && (clean.back() == ' ' || clean.back() == '\n' || clean.back() == '\r')) {
                             clean.pop_back();
                         }
-                        if (!clean.empty()) {
-                            if (on_text_out_) {
-                                on_text_out_(std::string("\x01YOU\x01") + clean);
-                            }
-                            if (cascade_mode_.load(std::memory_order_acquire)) {
-                                {
-                                    std::lock_guard<std::mutex> qlk(queue_mutex_);
-                                    while (cascade_text_queue_.size() >= 2) {
-                                        cascade_text_queue_.pop_front();
-                                    }
-                                    cascade_text_queue_.push_back(clean);
-                                }
-                                queue_cv_.notify_one();
-                            }
+                        if (!clean.empty() && on_text_out_) {
+                            on_text_out_(std::string("\x01YOU\x01") + clean);
                         }
                     }
                 }
@@ -1464,12 +1358,6 @@ private:
     speech_model* model_ = nullptr;
     speech_dialogue* dialogue_ = nullptr;
     speech_model* asr_model_ = nullptr;
-    speech_model* speech_tts_model_ = nullptr;
-    LocalLlmEngine llm_engine_;
-    LocalPiperTtsEngine piper_tts_;
-    std::string loaded_tts_path_;
-    std::vector<LlmChatTurn> cascade_history_;
-    std::deque<std::string> cascade_text_queue_;
 
     AudioOutputCallback on_audio_out_;
     TextTranscriptCallback on_text_out_;
@@ -1480,12 +1368,6 @@ private:
     std::atomic<bool> reset_requested_{false};
     std::atomic<bool> haru_reload_requested_{false};
     std::atomic<bool> asr_reload_requested_{false};
-    std::atomic<bool> llm_reload_requested_{false};
-    std::atomic<bool> tts_reload_requested_{false};
-    std::atomic<bool> cascade_mode_{false};
-    std::atomic<bool> mode_switch_requested_{false};
-    std::atomic<bool> cascade_cancel_{false};
-    std::atomic<bool> cascade_busy_{false};
     std::atomic<bool> asr_ready_{false};
     std::atomic<uint64_t> idle_quiet_frames_{0};
     std::atomic<BackendState> state_{BackendState::Disconnected};

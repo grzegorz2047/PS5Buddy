@@ -286,27 +286,11 @@ inline const char* kSetupPart2 = R"PS5SETUP(<body>
 
 inline const char* kSetupPart3 = R"PS5SETUP(
     <div class="panel" id="panel-models">
-      <div class="m-card" id="card-mode">
-        <div class="m-head">
-          <div>
-            <div class="m-title" data-i18n="mode_card_t">⚡ Voice Engine Mode</div>
-            <div class="m-sub" data-i18n="mode_card_s">Switch live between Haru-4B full-duplex and Cascade (Polish/EN LLM + TTS)</div>
-          </div>
-          <span class="badge ok" id="modeBadge">HARU-4B</span>
-        </div>
-        <div class="preset-grid">
-          <button class="btn btn-green btn-sm preset-btn" id="btnModeHaru" type="button"><span class="pt" data-i18n="mode_haru">🧠 Haru-4B</span><span class="ps" data-i18n="mode_haru_s">Full-duplex · ultra low latency</span></button>
-          <button class="btn btn-ghost btn-sm preset-btn" id="btnModeCascade" type="button"><span class="pt" data-i18n="mode_casc">🔗 Cascade (PL/EN)</span><span class="ps" data-i18n="mode_casc_s">ASR → LLM → TTS · deep memory</span></button>
-        </div>
-        <div class="m-err" id="modeErr"></div>
-        <div class="m-msg" id="modeMsg"></div>
-      </div>
-
       <div class="m-card" id="card-lang">
         <div class="m-head">
           <div>
-            <div class="m-title" data-i18n="lang_card_t">🌍 Model Language (Haru-4B / Cascade)</div>
-            <div class="m-sub" data-i18n="lang_card_s">Pick conversation language (Polski works in Cascade mode!) — switches instantly</div>
+            <div class="m-title" data-i18n="lang_card_t">🌍 Model Language (Haru-4B &amp; ASR)</div>
+            <div class="m-sub" data-i18n="lang_card_s">Pick a native Haru-4B conversation language — switches instantly without restarting PS5</div>
           </div>
           <span class="badge ok" id="langBadge">EN</span>
         </div>
@@ -322,7 +306,7 @@ inline const char* kSetupPart3 = R"PS5SETUP(
         <div class="m-head">
           <div>
             <div class="m-title">🧠 Haru-4B</div>
-            <div class="m-sub" data-i18n="haru_sub">Full-duplex voice AI model (PS5 Vulkan GPU)</div>
+            <div class="m-sub" data-i18n="haru_sub">Main voice AI model (required, PS5 Vulkan GPU)</div>
           </div>
           <span class="badge miss" id="haruBadge" data-i18n="badge_check">Checking...</span>
         </div>
@@ -335,10 +319,9 @@ inline const char* kSetupPart3 = R"PS5SETUP(
         <div class="m-err" id="haruErr"></div>
         <div class="m-msg" id="haruMsg"></div>
         <div class="step-desc"><strong data-i18n="dl_from_hf">1. Download directly onto PS5 (HuggingFace):</strong></div>
-        <div class="preset-grid">
-          <button class="btn btn-blue btn-sm" id="btnHaruQ8" data-dl-slot="haru" data-dl-quant="q8_0" type="button" data-i18n="haru_q8">⬇️ Q8_0 (4.7 GB · Best)</button>
-          <button class="btn btn-ghost btn-sm" id="btnHaruQ6" data-dl-slot="haru" data-dl-quant="q6_k" type="button">⬇️ Q6_K (3.7 GB)</button>
-          <button class="btn btn-ghost btn-sm" id="btnHaruQ4" data-dl-slot="haru" data-dl-quant="q4_k" type="button" data-i18n="haru_q4">⬇️ Q4_K (2.8 GB · Lighter)</button>
+        <div class="btn-row">
+          <button class="btn btn-blue btn-sm" id="btnHaruQ8" type="button" data-i18n="haru_q8">⬇️ Q8_0 (4.7 GB · Best)</button>
+          <button class="btn btn-ghost btn-sm" id="btnHaruQ4" type="button" data-i18n="haru_q4">⬇️ Q4_K (2.8 GB · Lighter)</button>
         </div>
         <div class="step-desc"><strong data-i18n="path_or_url">2. Point to a PS5/FTP path or pull from ftp:// / https://:</strong></div>
         <div class="m-input-row">
@@ -350,8 +333,8 @@ inline const char* kSetupPart3 = R"PS5SETUP(
       <div class="m-card" id="card-asr">
         <div class="m-head">
           <div>
-            <div class="m-title" data-i18n="asr_title">🎙️ ASR · Speech Recognition</div>
-            <div class="m-sub" data-i18n="asr_sub">Required for Cascade mode &amp; live 'You:' captions (30 langs incl. Polish, CPU)</div>
+            <div class="m-title">🎙️ Qwen3-ASR-0.6B</div>
+            <div class="m-sub" data-i18n="asr_sub">Live 'You:' speech transcription (optional, CPU)</div>
           </div>
           <span class="badge miss" id="asrBadge" data-i18n="badge_check">Checking...</span>
         </div>
@@ -364,11 +347,9 @@ inline const char* kSetupPart3 = R"PS5SETUP(
         <div class="m-err" id="asrErr"></div>
         <div class="m-msg" id="asrMsg"></div>
         <div class="step-desc"><strong data-i18n="dl_from_hf">1. Download directly onto PS5 (HuggingFace):</strong></div>
-        <div class="preset-grid">
-          <button class="btn btn-blue btn-sm" id="btnAsrQ8" data-dl-slot="asr" data-dl-quant="q8_0" type="button" data-i18n="asr_q8">⬇️ Qwen3 0.6B Q8 (803 MB)</button>
-          <button class="btn btn-ghost btn-sm" id="btnAsrQ4" data-dl-slot="asr" data-dl-quant="q4_k" type="button" data-i18n="asr_q4">⬇️ Qwen3 0.6B Q4 (480 MB)</button>
-          <button class="btn btn-blue btn-sm" data-dl-slot="asr" data-dl-quant="parakeet_q8" type="button">⬇️ Parakeet v3 Q8 (637 MB · PL)</button>
-          <button class="btn btn-ghost btn-sm" data-dl-slot="asr" data-dl-quant="qwen17_q4" type="button">⬇️ Qwen3 1.7B Q4 (1.1 GB)</button>
+        <div class="btn-row">
+          <button class="btn btn-blue btn-sm" id="btnAsrQ8" type="button" data-i18n="asr_q8">⬇️ Q8_0 (803 MB · Recommended)</button>
+          <button class="btn btn-ghost btn-sm" id="btnAsrQ4" type="button" data-i18n="asr_q4">⬇️ Q4_K (480 MB · Lighter)</button>
         </div>
         <div class="step-desc"><strong data-i18n="path_or_url">2. Point to a PS5/FTP path or pull from ftp:// / https://:</strong></div>
         <div class="m-input-row">
@@ -376,79 +357,15 @@ inline const char* kSetupPart3 = R"PS5SETUP(
           <button class="btn btn-green btn-sm" id="btnAsrPath" type="button" style="width:auto;padding:0 14px" data-i18n="btn_set">Set</button>
         </div>
       </div>
-)PS5SETUP";
-
-inline const char* kSetupPart3a2 = R"PS5SETUP(
-      <div class="m-card" id="card-llm">
-        <div class="m-head">
-          <div>
-            <div class="m-title" data-i18n="llm_title">🤖 Cascade LLM (llama.cpp Vulkan)</div>
-            <div class="m-sub" data-i18n="llm_sub">Local conversational brain on PS5 GPU — zero context loss, native Polish &amp; EN</div>
-          </div>
-          <span class="badge miss" id="llmBadge" data-i18n="badge_check">Checking...</span>
-        </div>
-        <div class="url-box" id="llmPathLbl">--</div>
-        <div class="prog-wrap" id="llmProgWrap">
-          <div class="prog-bar"><div class="prog-fill" id="llmProgFill"></div></div>
-          <div class="prog-meta"><span id="llmProgTxt">0%</span><span id="llmProgSpd">0 MB/s</span></div>
-          <button class="btn btn-red btn-sm" id="btnLlmCancel" type="button" data-i18n="btn_cancel_dl">✖ Cancel download</button>
-        </div>
-        <div class="m-err" id="llmErr"></div>
-        <div class="m-msg" id="llmMsg"></div>
-        <div class="step-desc"><strong data-i18n="dl_from_hf">1. Download directly onto PS5 (HuggingFace):</strong></div>
-        <div class="preset-grid">
-          <button class="btn btn-blue btn-sm preset-btn" data-dl-slot="llm" data-dl-quant="bielik_4_5b" type="button"><span class="pt">🇵🇱 Bielik-4.5B v3 Q8</span><span class="ps">4.8 GB · Best Polish</span></button>
-          <button class="btn btn-ghost btn-sm preset-btn" data-dl-slot="llm" data-dl-quant="bielik_1_5b" type="button"><span class="pt">🇵🇱 Bielik-1.5B v3 Q8</span><span class="ps">1.6 GB · Ultra fast PL</span></button>
-          <button class="btn btn-ghost btn-sm preset-btn" data-dl-slot="llm" data-dl-quant="bielik_11b" type="button"><span class="pt">🇵🇱 Bielik-11B v3.2 Q4</span><span class="ps">6.4 GB · Flagship PL</span></button>
-          <button class="btn btn-blue btn-sm preset-btn" data-dl-slot="llm" data-dl-quant="qwen3_4b" type="button"><span class="pt">🌍 Qwen3-4B Q4_K_M</span><span class="ps">2.4 GB · Top PL / EN</span></button>
-          <button class="btn btn-ghost btn-sm preset-btn" data-dl-slot="llm" data-dl-quant="gemma3_4b" type="button"><span class="pt">🌍 Gemma-3-4B Q4</span><span class="ps">2.4 GB · Natural chat</span></button>
-        </div>
-        <div class="step-desc"><strong data-i18n="path_or_url">2. Point to a PS5/FTP path or pull from ftp:// / https://:</strong></div>
-        <div class="m-input-row">
-          <input class="m-in" id="llmPathIn" type="text" placeholder="/data/ps5buddy/models/Bielik-4.5B-v3.0-Instruct.Q8_0.gguf">
-          <button class="btn btn-green btn-sm" id="btnLlmPath" type="button" style="width:auto;padding:0 14px" data-i18n="btn_set">Set</button>
-        </div>
-      </div>
-
-      <div class="m-card" id="card-tts">
-        <div class="m-head">
-          <div>
-            <div class="m-title" data-i18n="tts_title">🔊 Cascade TTS (Voice Output)</div>
-            <div class="m-sub" data-i18n="tts_sub">Piper .onnx (60 MB · Polish/EN CPU) or Qwen3-TTS .gguf (10 languages, 9 voices)</div>
-          </div>
-          <span class="badge miss" id="ttsBadge" data-i18n="badge_check">Checking...</span>
-        </div>
-        <div class="url-box" id="ttsPathLbl">--</div>
-        <div class="prog-wrap" id="ttsProgWrap">
-          <div class="prog-bar"><div class="prog-fill" id="ttsProgFill"></div></div>
-          <div class="prog-meta"><span id="ttsProgTxt">0%</span><span id="ttsProgSpd">0 MB/s</span></div>
-          <button class="btn btn-red btn-sm" id="btnTtsCancel" type="button" data-i18n="btn_cancel_dl">✖ Cancel download</button>
-        </div>
-        <div class="m-err" id="ttsErr"></div>
-        <div class="m-msg" id="ttsMsg"></div>
-        <div class="step-desc"><strong data-i18n="dl_from_hf">1. Download directly onto PS5 (HuggingFace):</strong></div>
-        <div class="preset-grid">
-          <button class="btn btn-blue btn-sm preset-btn" data-dl-slot="tts" data-dl-quant="piper_pl_gosia" type="button"><span class="pt">🇵🇱 Piper · Gosia (♀)</span><span class="ps">60 MB · Native Polish</span></button>
-          <button class="btn btn-ghost btn-sm preset-btn" data-dl-slot="tts" data-dl-quant="piper_pl_darkman" type="button"><span class="pt">🇵🇱 Piper · Darkman (♂)</span><span class="ps">60 MB · Polish male</span></button>
-          <button class="btn btn-ghost btn-sm preset-btn" data-dl-slot="tts" data-dl-quant="piper_en_lessac" type="button"><span class="pt">🇺🇸 Piper · Lessac (♀)</span><span class="ps">60 MB · Fast English</span></button>
-          <button class="btn btn-blue btn-sm preset-btn" data-dl-slot="tts" data-dl-quant="qwen3_tts_q8" type="button"><span class="pt">🌍 Qwen3-TTS 0.6B Q8</span><span class="ps">1.2 GB · 10 langs · 9 voices</span></button>
-          <button class="btn btn-ghost btn-sm preset-btn" data-dl-slot="tts" data-dl-quant="qwen3_tts_q4" type="button"><span class="pt">🌍 Qwen3-TTS 0.6B Q4</span><span class="ps">725 MB · Lighter</span></button>
-        </div>
-        <div class="step-desc"><strong data-i18n="path_or_url">2. Point to a PS5/FTP path or pull from ftp:// / https://:</strong></div>
-        <div class="m-input-row">
-          <input class="m-in" id="ttsPathIn" type="text" placeholder="/data/ps5buddy/models/pl_PL-gosia-medium.onnx or .gguf">
-          <button class="btn btn-green btn-sm" id="btnTtsPath" type="button" style="width:auto;padding:0 14px" data-i18n="btn_set">Set</button>
-        </div>
-      </div>
 
       <div class="m-card">
         <div class="m-head">
           <div class="m-title" data-i18n="ftp_title">📂 Uploading via FTP or USB?</div>
         </div>
-        <p class="step-desc" data-i18n="ftp_desc1">Upload .gguf / .onnx files from PC via FTP (port 2121) into the app folder or shared models folder:</p>
+        <p class="step-desc" data-i18n="ftp_desc1">Upload .gguf files from PC via FTP (port 2121) into the app folder or shared models folder:</p>
         <div class="url-box" id="ftpStorageHint">ftp://__PS5BUDDY_LAN_IP__:2121/data/ps5buddy/models/</div>
         <p class="step-desc" data-i18n="ftp_desc2">Supported locations: /data/ps5buddy/models/, /data/homebrew/PPSA83602/prefix/drive_c/PS5Buddy/, /mnt/ext1/, /mnt/usb0/.</p>
-        <button class="btn btn-ghost btn-sm" id="btnScanGguf" type="button" data-i18n="btn_scan">🔍 Scan PS5 for .gguf / .onnx files</button>
+        <button class="btn btn-ghost btn-sm" id="btnScanGguf" type="button" data-i18n="btn_scan">🔍 Scan PS5 for .gguf files</button>
         <div class="scan-list" id="scanList"></div>
       </div>
     </div>
@@ -668,49 +585,6 @@ inline const char* kSetupPart3b = R"PS5SETUP(
           <input class="rng" id="inTopP" type="range" min="0.10" max="1.00" step="0.02" value="0.92">
         </div>
       </div>
-)PS5SETUP";
-
-inline const char* kSetupPart3b2 = R"PS5SETUP(
-      <div class="m-card">
-        <div class="m-head">
-          <div>
-            <div class="m-title" data-i18n="t_casc_t">🔗 Cascade LLM &amp; TTS Controls</div>
-            <div class="m-sub" data-i18n="t_casc_s">Voice speaker, speech speed, and reply length for Cascade mode</div>
-          </div>
-        </div>
-        <div class="grid2">
-          <div class="f-grp">
-            <div class="f-row"><span data-i18n="lbl_ttsvoice">Qwen3-TTS Speaker</span></div>
-            <select class="m-in" id="inTtsVoice" style="font-family:inherit;font-size:13px">
-              <option value="ryan">Ryan (♂ EN)</option>
-              <option value="aiden">Aiden (♂ EN)</option>
-              <option value="serena">Serena (♀)</option>
-              <option value="vivian">Vivian (♀)</option>
-              <option value="dylan">Dylan (♂)</option>
-              <option value="eric">Eric (♂)</option>
-              <option value="sohee">Sohee (♀ KO)</option>
-              <option value="ono_anna">Ono Anna (♀ JA)</option>
-              <option value="uncle_fu">Uncle Fu (♂)</option>
-            </select>
-          </div>
-          <div class="f-grp">
-            <div class="f-row"><span data-i18n="lbl_llmctx">LLM Context</span></div>
-            <select class="m-in" id="inLlmCtx" style="font-family:inherit;font-size:13px">
-              <option value="2048">2048 tok</option>
-              <option value="4096" selected>4096 tok</option>
-              <option value="8192">8192 tok</option>
-            </select>
-          </div>
-        </div>
-        <div class="f-grp">
-          <div class="f-row"><span data-i18n="lbl_ttsspd">TTS Speech Speed</span><span class="f-val" id="valTtsSpd">1.00×</span></div>
-          <input class="rng" id="inTtsSpd" type="range" min="0.70" max="1.40" step="0.05" value="1.00">
-        </div>
-        <div class="f-grp">
-          <div class="f-row"><span data-i18n="lbl_llmtok">Max Reply Length (tokens)</span><span class="f-val" id="valLlmTok">160</span></div>
-          <input class="rng" id="inLlmTok" type="range" min="40" max="400" step="20" value="160">
-        </div>
-      </div>
 
       <button class="btn btn-green" id="btnSaveTuning" type="button" style="margin-top:0" data-i18n="btn_save_tune">💾 Save &amp; Apply on PS5</button>
       <div class="btn-row">
@@ -920,17 +794,11 @@ inline const char* kSetupPart4 = R"PS5SETUP(<script>
       errEl.classList.add('show');
     }
     const dis = !!s.downloading;
-    document.querySelectorAll('[data-dl-slot="' + slot + '"]').forEach(b => { b.disabled = dis; });
-  }
-
-  function updateModeButtons(mode) {
-    const isCasc = (mode === 'cascade');
-    const mb = document.getElementById('modeBadge');
-    const bh = document.getElementById('btnModeHaru');
-    const bc = document.getElementById('btnModeCascade');
-    if (mb) mb.textContent = isCasc ? 'CASCADE' : 'HARU-4B';
-    if (bh) { bh.className = 'btn btn-sm preset-btn ' + (isCasc ? 'btn-ghost' : 'btn-green picked'); }
-    if (bc) { bc.className = 'btn btn-sm preset-btn ' + (isCasc ? 'btn-green picked' : 'btn-ghost'); }
+    const pfx = slot === 'haru' ? 'btnHaru' : 'btnAsr';
+    const b1 = document.getElementById(pfx + 'Q8');
+    const b2 = document.getElementById(pfx + 'Q4');
+    if (b1) b1.disabled = dis;
+    if (b2) b2.disabled = dis;
   }
 
   async function pollModels() {
@@ -940,9 +808,6 @@ inline const char* kSetupPart4 = R"PS5SETUP(<script>
       const d = await r.json();
       renderSlot('haru', d.haru);
       renderSlot('asr', d.asr);
-      renderSlot('llm', d.llm);
-      renderSlot('tts', d.tts);
-      if (d.engine_mode) updateModeButtons(d.engine_mode);
       if (d.supported_languages && d.supported_languages.length) {
         const sel = document.getElementById('langSelect');
         const lbadge = document.getElementById('langBadge');
@@ -961,12 +826,9 @@ inline const char* kSetupPart4 = R"PS5SETUP(<script>
           lbadge.textContent = d.language.toUpperCase();
         }
       }
-      const isCasc = (d.engine_mode === 'cascade');
-      const needMain = isCasc
-        ? (d.llm && !d.llm.installed && !d.llm.downloading)
-        : (d.haru && !d.haru.installed && !d.haru.downloading);
-      document.getElementById('missingModelsBanner').classList.toggle('show', !!needMain);
-      document.getElementById('modelsDot').classList.toggle('show', !!(needMain || (d.asr && !d.asr.installed)));
+      const needHaru = d.haru && !d.haru.installed && !d.haru.downloading;
+      document.getElementById('missingModelsBanner').classList.toggle('show', !!needHaru);
+      document.getElementById('modelsDot').classList.toggle('show', !!(needHaru || (d.asr && !d.asr.installed)));
       if (d.storage_dir) {
         const ftpPath = d.storage_dir.startsWith('/') ? d.storage_dir : '/data/ps5buddy/models';
         document.getElementById('ftpStorageHint').textContent = 'ftp://' + LAN_IP + ':2121' + ftpPath;
@@ -974,46 +836,25 @@ inline const char* kSetupPart4 = R"PS5SETUP(<script>
     } catch (_) {}
   }
 
-  async function setEngineMode(mode) {
-    try {
-      const r = await fetch('/api/tuning', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ engine_mode: mode })
-      });
-      const d = await r.json().catch(() => ({ ok: r.ok, message: r.statusText }));
-      setMsg('mode', d.message || (d.ok ? T('msg_saved') : 'Error'), !d.ok);
-      if (d.ok) updateModeButtons(mode);
-      pollModels();
-    } catch (e) {
-      setMsg('mode', T('msg_conn_err') + e.message, true);
-    }
-  }
-  document.getElementById('btnModeHaru').addEventListener('click', () => setEngineMode('haru'));
-  document.getElementById('btnModeCascade').addEventListener('click', () => setEngineMode('cascade'));
-
   document.getElementById('btnSaveLang').addEventListener('click', () => {
     const sel = document.getElementById('langSelect');
     if (sel && sel.value) apiPost('/api/models/language', { language: sel.value }, 'lang');
   });
 
-  document.querySelectorAll('[data-dl-slot]').forEach(btn => {
-    btn.addEventListener('click', () => {
-      const slot = btn.dataset.dlSlot;
-      const quant = btn.dataset.dlQuant || 'q8_0';
-      apiPost('/api/models/download', { slot, quant }, slot);
-    });
+  document.getElementById('btnHaruQ8').addEventListener('click', () => apiPost('/api/models/download', { slot: 'haru', quant: 'q8_0' }, 'haru'));
+  document.getElementById('btnHaruQ4').addEventListener('click', () => apiPost('/api/models/download', { slot: 'haru', quant: 'q4_k' }, 'haru'));
+  document.getElementById('btnHaruCancel').addEventListener('click', () => apiPost('/api/models/cancel', { slot: 'haru' }, 'haru'));
+  document.getElementById('btnHaruPath').addEventListener('click', () => {
+    const v = document.getElementById('haruPathIn').value.trim();
+    apiPost('/api/models/path', { slot: 'haru', path: v }, 'haru');
   });
 
-  ['haru','asr','llm','tts'].forEach(slot => {
-    const cap = slot.charAt(0).toUpperCase() + slot.slice(1);
-    const bc = document.getElementById('btn' + cap + 'Cancel');
-    if (bc) bc.addEventListener('click', () => apiPost('/api/models/cancel', { slot }, slot));
-    const bp = document.getElementById('btn' + cap + 'Path');
-    if (bp) bp.addEventListener('click', () => {
-      const v = document.getElementById(slot + 'PathIn').value.trim();
-      apiPost('/api/models/path', { slot, path: v }, slot);
-    });
+  document.getElementById('btnAsrQ8').addEventListener('click', () => apiPost('/api/models/download', { slot: 'asr', quant: 'q8_0' }, 'asr'));
+  document.getElementById('btnAsrQ4').addEventListener('click', () => apiPost('/api/models/download', { slot: 'asr', quant: 'q4_k' }, 'asr'));
+  document.getElementById('btnAsrCancel').addEventListener('click', () => apiPost('/api/models/cancel', { slot: 'asr' }, 'asr'));
+  document.getElementById('btnAsrPath').addEventListener('click', () => {
+    const v = document.getElementById('asrPathIn').value.trim();
+    apiPost('/api/models/path', { slot: 'asr', path: v }, 'asr');
   });
 
   document.getElementById('btnScanGguf').addEventListener('click', async () => {
@@ -1039,22 +880,16 @@ inline const char* kSetupPart4 = R"PS5SETUP(<script>
         pt.className = 'scan-path';
         pt.textContent = f.ps5_path || f.path;
         const row = document.createElement('div');
-        row.className = 'preset-grid';
-        const mkBtn = (slot, lbl, cls) => {
-          const b = document.createElement('button');
-          b.type = 'button'; b.className = 'btn btn-sm ' + cls;
-          b.textContent = lbl;
-          b.addEventListener('click', () => apiPost('/api/models/path', { slot, path: f.path }, slot));
-          return b;
-        };
-        if (f.name && f.name.toLowerCase().endsWith('.onnx')) {
-          row.appendChild(mkBtn('tts', T('set_as_tts'), 'btn-blue'));
-        } else {
-          row.appendChild(mkBtn('haru', T('set_as_haru'), f.slot === 'haru' ? 'btn-blue' : 'btn-ghost'));
-          row.appendChild(mkBtn('asr', T('set_as_asr'), f.slot === 'asr' ? 'btn-blue' : 'btn-ghost'));
-          row.appendChild(mkBtn('llm', T('set_as_llm'), f.slot === 'llm' ? 'btn-blue' : 'btn-ghost'));
-          row.appendChild(mkBtn('tts', T('set_as_tts'), f.slot === 'tts' ? 'btn-blue' : 'btn-ghost'));
-        }
+        row.className = 'btn-row';
+        const bh = document.createElement('button');
+        bh.type = 'button'; bh.className = 'btn btn-blue btn-sm';
+        bh.textContent = T('set_as_haru');
+        bh.addEventListener('click', () => apiPost('/api/models/path', { slot: 'haru', path: f.path }, 'haru'));
+        const ba = document.createElement('button');
+        ba.type = 'button'; ba.className = 'btn btn-ghost btn-sm';
+        ba.textContent = T('set_as_asr');
+        ba.addEventListener('click', () => apiPost('/api/models/path', { slot: 'asr', path: f.path }, 'asr'));
+        row.appendChild(bh); row.appendChild(ba);
         item.appendChild(nm); item.appendChild(pt); item.appendChild(row);
         list.appendChild(item);
       });
@@ -1118,13 +953,11 @@ inline const char* kSetupPart5 = R"PS5SETUP(<script>
     $('valTemp').textContent = Number($('inTemp').value).toFixed(2);
     $('valTopK').textContent = $('inTopK').value;
     $('valTopP').textContent = Number($('inTopP').value).toFixed(2);
-    if ($('inTtsSpd')) $('valTtsSpd').textContent = Number($('inTtsSpd').value).toFixed(2) + '×';
-    if ($('inLlmTok')) $('valLlmTok').textContent = $('inLlmTok').value;
     const lw = $('autoCardWarn');
     if (lw) lw.style.display = ($('inTuneLang').value === 'auto') ? 'block' : 'none';
   }
 
-  ['inEop','inMaxSec','inVad','inBarge','inAgc','inGuid','inTemp','inTopK','inTopP','inTuneLang','inTtsSpd','inLlmTok']
+  ['inEop','inMaxSec','inVad','inBarge','inAgc','inGuid','inTemp','inTopK','inTopP','inTuneLang']
     .forEach(id => { const el = $(id); if (el) el.addEventListener('input', updateLabels); });
 
   function applyTuningToForm(t) {
@@ -1158,10 +991,6 @@ inline const char* kSetupPart5 = R"PS5SETUP(<script>
     $('inTemp').value = (typeof t.temperature === 'number') ? t.temperature : 0.60;
     $('inTopK').value = (typeof t.top_k === 'number') ? t.top_k : 25;
     $('inTopP').value = t.top_p || 0.92;
-    if ($('inTtsVoice') && t.tts_voice) $('inTtsVoice').value = t.tts_voice;
-    if ($('inTtsSpd')) $('inTtsSpd').value = t.tts_speed || 1.0;
-    if ($('inLlmTok')) $('inLlmTok').value = t.llm_max_tokens || 160;
-    if ($('inLlmCtx') && t.llm_ctx_size) $('inLlmCtx').value = String(t.llm_ctx_size);
 
     lastTuning = t;
     const vb = $('voiceBadge'), vl = $('voicePathLbl');
@@ -1223,11 +1052,7 @@ inline const char* kSetupPart5 = R"PS5SETUP(<script>
       guidance_scale: parseFloat($('inGuid').value),
       temperature: parseFloat($('inTemp').value),
       top_k: parseInt($('inTopK').value, 10),
-      top_p: parseFloat($('inTopP').value),
-      tts_voice: $('inTtsVoice') ? $('inTtsVoice').value : 'ryan',
-      tts_speed: $('inTtsSpd') ? parseFloat($('inTtsSpd').value) : 1.0,
-      llm_max_tokens: $('inLlmTok') ? parseInt($('inLlmTok').value, 10) : 160,
-      llm_ctx_size: $('inLlmCtx') ? parseInt($('inLlmCtx').value, 10) : 4096
+      top_p: parseFloat($('inTopP').value)
     });
   });
 
@@ -1383,13 +1208,11 @@ inline std::string build_web_setup_html(const std::string& bot_name,
                                         const std::string& qr_call_svg,
                                         const std::string& ui_lang = {}) {
     std::string html;
-    html.reserve(60000);
+    html.reserve(48000);
     html += kSetupPart1;
     html += kSetupPart2;
     html += kSetupPart3;
-    html += kSetupPart3a2;
     html += kSetupPart3b;
-    html += kSetupPart3b2;
     html += kSetupPart3c;
     html += kSetupPart4;
     html += kSetupPart5;

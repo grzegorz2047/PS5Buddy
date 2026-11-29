@@ -13,9 +13,7 @@ namespace ps5buddy {
 
 enum class ModelSlot {
     Haru, // Main full-duplex voice model (Haru-4B GGUF)
-    Asr,  // Speech recognition (Qwen3-ASR 0.6B/1.7B or Parakeet-TDT-v3 GGUF)
-    Llm,  // Local Cascade LLM (Bielik / Qwen3 / Gemma 3 GGUF via llama.dll)
-    Tts,  // Local Cascade TTS (Piper .onnx via sherpa-onnx OR Qwen3-TTS .gguf via speech.dll)
+    Asr,  // Companion live user transcription model (Qwen3-ASR-0.6B GGUF)
 };
 
 struct ModelSlotStatus {
@@ -108,10 +106,8 @@ public:
     // Pure helpers (also unit-tested directly)
     static std::string translate_ps5_path(const std::string& input);
     static bool is_valid_gguf_file(const std::string& path, uint64_t* out_size = nullptr);
-    static bool is_valid_model_file(ModelSlot slot, const std::string& path, uint64_t* out_size = nullptr);
     static std::string preset_url(ModelSlot slot, const std::string& quant);
     static std::string default_filename(ModelSlot slot);
-    static bool parse_slot(const std::string& slot_str, ModelSlot& out);
 
 private:
     struct Impl;
