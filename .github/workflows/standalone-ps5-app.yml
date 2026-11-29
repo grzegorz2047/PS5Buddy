@@ -92,10 +92,31 @@ jobs:
           cmake -S . -B build -A x64
           cmake --build build --config Release --parallel
 
+      - name: Ensure MINGW64 OpenSSL 3 DLLs (zero MSVC CRT deps)
+        shell: pwsh
+        run: |
+          $sslDir = $null
+          foreach ($cand in @("C:\Program Files\Git\mingw64\bin", "C:\msys64\mingw64\bin")) {
+            if ((Test-Path "$cand\libssl-3-x64.dll") -and (Test-Path "$cand\libcrypto-3-x64.dll")) {
+              $sslDir = $cand
+              break
+            }
+          }
+          if (-not $sslDir) {
+            & C:\msys64\usr\bin\bash.exe -lc "pacman -Sy --noconfirm --needed mingw-w64-x86_64-openssl"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $sslDir = "C:\msys64\mingw64\bin"
+          }
+          if (-not (Test-Path "$sslDir\libssl-3-x64.dll")) {
+            throw "libssl-3-x64.dll still missing in $sslDir"
+          }
+          echo "OPENSSL_MINGW_DIR=$sslDir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "Using MINGW64 OpenSSL 3 from: $sslDir"
+
       - name: Run C++ unit & integration tests (with OpenSSL 3 auto-TLS)
         shell: pwsh
         run: |
-          $env:PATH = "C:\Program Files\Git\mingw64\bin;$env:PATH"
+          $env:PATH = "$env:OPENSSL_MINGW_DIR;$env:PATH"
           .\build\Release\ps5buddy_tests.exe
 
       - name: Stage Windows x64 runtime (ps5buddy.exe + OpenSSL 3 MinGW DLLs)
@@ -103,15 +124,15 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force -Path out/runtime/licenses | Out-Null
           Copy-Item build/Release/ps5buddy.exe out/runtime/ps5buddy.exe
-          $sslDir = "C:\Program Files\Git\mingw64\bin"
-          if (-not (Test-Path "$sslDir\libssl-3-x64.dll")) {
-            throw "Missing libssl-3-x64.dll in $sslDir"
-          }
+          $sslDir = $env:OPENSSL_MINGW_DIR
           Copy-Item "$sslDir\libssl-3-x64.dll" out/runtime/libssl-3-x64.dll
           Copy-Item "$sslDir\libcrypto-3-x64.dll" out/runtime/libcrypto-3-x64.dll
-          $osslLic = "C:\Program Files\Git\mingw64\share\licenses\openssl\LICENSE.txt"
-          if (Test-Path $osslLic) {
-            Copy-Item $osslLic out/runtime/licenses/OpenSSL-Apache-2.0.txt
+          $rootDir = Split-Path -Parent $sslDir
+          foreach ($lic in @("$rootDir\share\licenses\openssl\LICENSE.txt", "$rootDir\share\licenses\openssl\LICENSE")) {
+            if (Test-Path $lic) {
+              Copy-Item $lic out/runtime/licenses/OpenSSL-Apache-2.0.txt
+              break
+            }
           }
           Get-ChildItem out/runtime -File | Format-Table Name, Length
 
