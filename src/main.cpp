@@ -1,13 +1,16 @@
 #include "ps5buddy/daemon.hpp"
 
 #include <atomic>
+#include <cctype>
 #include <chrono>
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <string>
 #include <thread>
+#include <vector>
 
 #if defined(_WIN32)
 #include <windows.h>
@@ -55,6 +58,7 @@ void print_usage(const char* prog) {
         "  --idle-unload <sec>            Unload local model after idle seconds (default: 120, 0=off)\n"
         "  --mic-udp <port>               Receive DualSense mic via PS5M UDP packets (e.g. 24001 on PS5)\n"
         "  --log-file <path>              Redirect stdout/stderr to log file (e.g. C:\\PS5Buddy\\ps5buddy.log)\n"
+        "  --args-file <path>             Load additional CLI arguments from a text file (bypasses launcher argv limits)\n"
         "  --benchmark-frames <N>         Exit cleanly after receiving N frames (PS5 Vulkan benchmark)\n"
         "\n"
         "Cascade mode (ASR -> Ollama LLM -> TTS, supports Polish & fits 6 GB VRAM):\n"
@@ -88,6 +92,67 @@ void print_usage(const char* prog) {
         prog);
 }
 
+bool append_args_from_file(const std::string& path, std::vector<std::string>& out) {
+    std::ifstream f(path);
+    if (!f.good()) return false;
+    std::string line;
+    while (std::getline(f, line)) {
+        size_t i = 0;
+        while (i < line.size() && std::isspace(static_cast<unsigned char>(line[i]))) ++i;
+        if (i >= line.size() || line[i] == '#' || line[i] == ';') continue;
+        while (i < line.size()) {
+            while (i < line.size() && std::isspace(static_cast<unsigned char>(line[i]))) ++i;
+            if (i >= line.size() || line[i] == '#' || line[i] == ';') break;
+            std::string tok;
+            if (line[i] == '"') {
+                ++i;
+                while (i < line.size() && line[i] != '"') {
+                    tok.push_back(line[i++]);
+                }
+                if (i < line.size() && line[i] == '"') ++i;
+            } else {
+                while (i < line.size() && !std::isspace(static_cast<unsigned char>(line[i]))) {
+                    tok.push_back(line[i++]);
+                }
+            }
+            if (!tok.empty()) out.push_back(std::move(tok));
+        }
+    }
+    return true;
+}
+
+std::vector<std::string> expand_cli_args(int argc, char** argv) {
+    std::vector<std::string> expanded;
+    for (int i = 1; i < argc; ++i) {
+        const std::string a = argv[i];
+        if (a == "--args-file" && i + 1 < argc) {
+            const std::string path = argv[++i];
+            if (!append_args_from_file(path, expanded)) {
+                std::fprintf(stderr, "[PS5Buddy] WARN: Could not read --args-file '%s'\n", path.c_str());
+            }
+        } else {
+            expanded.push_back(a);
+        }
+    }
+    // Convenience fallback: if launched with 0 args and ps5buddy.args sits beside the exe, load it automatically
+    if (expanded.empty()) {
+        if (!append_args_from_file("ps5buddy.args", expanded)) {
+#if defined(_WIN32)
+            char exe_path[MAX_PATH] = {};
+            const DWORD n = GetModuleFileNameA(nullptr, exe_path, MAX_PATH);
+            if (n > 0 && n < MAX_PATH) {
+                std::string p(exe_path, n);
+                const size_t sl = p.find_last_of("\\/");
+                if (sl != std::string::npos) {
+                    (void)append_args_from_file(p.substr(0, sl + 1) + "ps5buddy.args", expanded);
+                }
+            }
+#endif
+        }
+    }
+    return expanded;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -97,15 +162,16 @@ int main(int argc, char** argv) {
 #endif
     std::setvbuf(stdout, nullptr, _IONBF, 0);
     ps5buddy::DaemonConfig cfg{};
+    const std::vector<std::string> cli_args = expand_cli_args(argc, argv);
 
-    for (int i = 1; i < argc; ++i) {
-        const std::string arg = argv[i];
+    for (size_t i = 0; i < cli_args.size(); ++i) {
+        const std::string& arg = cli_args[i];
         auto need_val = [&](const char* name) -> const char* {
-            if (i + 1 >= argc) {
+            if (i + 1 >= cli_args.size()) {
                 std::fprintf(stderr, "Missing value for %s\n", name);
                 std::exit(2);
             }
-            return argv[++i];
+            return cli_args[++i].c_str();
         };
 
         if (arg == "--help" || arg == "-h") {

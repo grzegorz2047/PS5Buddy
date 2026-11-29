@@ -84,6 +84,10 @@ if ($Action -ne "DeployExeOnly") {
 New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
 Copy-Item -Force $exePath (Join-Path $stageDir "ps5buddy.exe")
 Copy-Item -Force $dllPath (Join-Path $stageDir "speech.dll")
+$argsSrc = Join-Path $repoRoot "ps5\ps5buddy.args"
+if (Test-Path $argsSrc) {
+    Copy-Item -Force $argsSrc (Join-Path $stageDir "ps5buddy.args")
+}
 
 # Optional OpenSSL 3 runtime (Git MinGW builds have zero vcruntime140 deps) + LAN TLS cert for Browser Phone Call HTTPS/WSS
 foreach ($sslDll in @("libssl-3-x64.dll", "libcrypto-3-x64.dll")) {
