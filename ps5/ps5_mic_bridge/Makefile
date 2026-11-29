@@ -6,18 +6,24 @@ $(error PS5_PAYLOAD_SDK is not set (e.g. export PS5_PAYLOAD_SDK=/opt/ps5-payload
 endif
 
 CC      := $(PS5_PAYLOAD_SDK)/bin/prospero-clang
+LD      := $(PS5_PAYLOAD_SDK)/bin/prospero-lld
 CFLAGS  := -std=gnu11 -O2 -Wall -Wextra -Werror
-LDFLAGS := -lSceUserService -lSceAudioIn
+LDFLAGS := -L. -lSceUserService -lSceAudioIn
 
 TARGET  := ps5_mic_bridge.elf
 SRCS    := ps5_mic_bridge.c
+STUB_SO := libSceAudioIn.so
 
 all: $(TARGET)
 
-$(TARGET): $(SRCS)
+$(STUB_SO): libSceAudioIn_stub.c
+	$(CC) -std=gnu11 -O2 -fPIC -c libSceAudioIn_stub.c -o libSceAudioIn_stub.o
+	$(LD) --shared -soname libSceAudioIn.sprx -o $(STUB_SO) libSceAudioIn_stub.o
+
+$(TARGET): $(SRCS) $(STUB_SO)
 	$(CC) $(CFLAGS) $(SRCS) $(LDFLAGS) -o $(TARGET)
 
 clean:
-	rm -f $(TARGET)
+	rm -f $(TARGET) $(STUB_SO) libSceAudioIn_stub.o
 
 .PHONY: all clean
