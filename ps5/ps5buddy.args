@@ -8,15 +8,14 @@
 --mic-udp 24001
 --web-port 8765
 --web-tls-port 8443
---vad-threshold 0.008
+--vad-threshold 0.015
 --no-hid
 --hud
 --hud-fullscreen
---speak-first
 --lang en
---temperature 0.65
---eop-bias 0.90
---max-seconds 180
+--temperature 0.60
+--eop-bias 0.0
+--max-seconds 600
 --max-rss-mb 10240
 --min-free-mb 512
 --log-file C:\PS5Buddy\ps5buddy.log
