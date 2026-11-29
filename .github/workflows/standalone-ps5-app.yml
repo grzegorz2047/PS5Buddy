@@ -20,8 +20,8 @@ on:
   workflow_dispatch:
     inputs:
       content_version:
-        description: "PS5 param.json contentVersion (NN.NNN.NNN)"
-        default: "01.000.003"
+        description: "Optional PS5 param.json contentVersion override (defaults to sce_sys/param.json)"
+        default: ""
         required: false
         type: string
 
@@ -196,7 +196,11 @@ jobs:
       - name: Build PPSA83602.ffpkg (UFS2) & PPSA83602.zip (ProsperoStore)
         run: |
           set -euo pipefail
-          cv="${{ inputs.content_version || '01.000.003' }}"
+          cv="${{ inputs.content_version }}"
+          if [ -z "$cv" ]; then
+            cv="$(python3 -c 'import json; print(json.load(open("sce_sys/param.json", encoding="utf-8-sig"))["contentVersion"])')"
+          fi
+          echo "Packaging PPSA83602 with contentVersion=$cv"
           bash tools/build-standalone-ffpkg.sh \
             --runtime .work/runtime-in \
             --content-version "$cv" \
