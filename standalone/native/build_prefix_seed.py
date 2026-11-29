@@ -59,15 +59,16 @@ def sanitize_symlinks(prefix: Path) -> None:
 
 
 def overlay_prospero_pe_modules(prefix: Path, release_zip: Path) -> None:
-    """Match prefix system32/syswow64 PE modules to prospero-win's bundled Wine runtime."""
+    """Install all Wine 11.17 system32/syswow64 PE modules from prospero-win into the prefix.
+
+    Host Ubuntu 24.04 ships Wine 9.0 whose wineboot --init omits ~88 newer Wine 11.17
+    modules (including cryptbase.dll, required by advapi32!SystemFunction036 and OpenSSL).
+    Copying every module unconditionally ensures a complete console system32/syswow64 tree.
+    """
     sys32 = prefix / "drive_c/windows/system32"
     syswow64 = prefix / "drive_c/windows/syswow64"
     sys32.mkdir(parents=True, exist_ok=True)
     with ZipFile(release_zip) as archive:
-        wow_member = "PPSA99995/win/wine/lib/wine/x86_64-windows/wowprospero.dll"
-        with archive.open(wow_member) as src, (sys32 / "wowprospero.dll").open("wb") as dst:
-            shutil.copyfileobj(src, dst)
-
         for entry in archive.infolist():
             if entry.is_dir():
                 continue
@@ -80,9 +81,8 @@ def overlay_prospero_pe_modules(prefix: Path, release_zip: Path) -> None:
                     target = syswow64 / filename
                 else:
                     continue
-                if target.exists():
-                    with archive.open(entry) as src, target.open("wb") as dst:
-                        shutil.copyfileobj(src, dst)
+                with archive.open(entry) as src, target.open("wb") as dst:
+                    shutil.copyfileobj(src, dst)
 
 
 def build_prefix_seed(

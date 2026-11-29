@@ -31,6 +31,7 @@ def make_fake_prefix_seed(root: Path) -> Path:
     seed = root / "prefix-seed"
     (seed / "dosdevices").mkdir(parents=True)
     (seed / "drive_c/windows/system32").mkdir(parents=True)
+    (seed / "drive_c/windows/system32/cryptbase.dll").write_bytes(b"MZCRYPTBASE")
     (seed / "dosdevices/.pw-symlinks").write_text(
         "c:\t../drive_c\nd:\t/mnt/ext1\ne:\t/mnt/usb0\nf:\t/data\nz:\t/\n",
         encoding="utf-8",

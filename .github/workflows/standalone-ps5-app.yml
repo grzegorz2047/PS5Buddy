@@ -21,7 +21,7 @@ on:
     inputs:
       content_version:
         description: "PS5 param.json contentVersion (NN.NNN.NNN)"
-        default: "01.000.002"
+        default: "01.000.003"
         required: false
         type: string
 
@@ -186,7 +186,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .work/wine-cache
-          key: ps5buddy-wine-cache-v1-${{ hashFiles('pins.env', 'standalone/prospero-win-overlay/wine/**', 'patches/prospero-win/0001-*', 'standalone/native/build_prefix_seed.py') }}
+          key: ps5buddy-wine-cache-v2-${{ hashFiles('pins.env', 'standalone/prospero-win-overlay/wine/**', 'patches/prospero-win/0001-*', 'standalone/native/build_prefix_seed.py') }}
 
       - uses: actions/download-artifact@v4
         with:
@@ -196,7 +196,7 @@ jobs:
       - name: Build PPSA83602.ffpkg (UFS2) & PPSA83602.zip (ProsperoStore)
         run: |
           set -euo pipefail
-          cv="${{ inputs.content_version || '01.000.002' }}"
+          cv="${{ inputs.content_version || '01.000.003' }}"
           bash tools/build-standalone-ffpkg.sh \
             --runtime .work/runtime-in \
             --content-version "$cv" \

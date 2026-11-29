@@ -133,7 +133,11 @@ def copy_title(
 
 def verify_prefix_seed(seed: Path) -> None:
     safe_tree(seed)
-    require_files(seed, ("system.reg", "user.reg", "userdef.reg", "dosdevices/.pw-symlinks"))
+    require_files(seed, (
+        "system.reg", "user.reg", "userdef.reg",
+        "dosdevices/.pw-symlinks",
+        "drive_c/windows/system32/cryptbase.dll",
+    ))
     links = (seed / "dosdevices/.pw-symlinks").read_text(encoding="utf-8").splitlines()
     if "c:\t../drive_c" not in links or not (seed / "drive_c/windows").is_dir():
         raise ValueError("Prefix seed is missing the console C: drive mapping or Windows folder")
