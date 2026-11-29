@@ -22,6 +22,9 @@ add_library(ps5buddy_core STATIC
     src/memory_watchdog.cpp
     src/ws_client.cpp
     src/http_client.cpp
+    src/vk_shim.cpp
+    src/local_llm.cpp
+    src/local_tts.cpp
     src/backend_remote.cpp
     src/backend_local.cpp
     src/backend_embedded.cpp

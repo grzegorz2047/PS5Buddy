@@ -26,7 +26,10 @@ enum class WsFramingMode {
 };
 
 struct ModelTuningConfig {
-    // Character card & conversation language (Haru-4B)
+    // Engine mode: "haru" (Full-Duplex Haru-4B) or "cascade" (Local ASR -> llama.cpp LLM -> Piper/Qwen3 TTS)
+    std::string engine_mode = "haru";
+
+    // Character card & conversation language (Haru-4B & Cascade)
     std::string language = "en";
     std::string bot_name = "Alex";
     std::string bot_gender = "male";     // "male" or "female"
@@ -36,7 +39,13 @@ struct ModelTuningConfig {
     std::string persona_prompt = "A friendly, calm gaming buddy who speaks clear, short, natural sentences and waits for the user to finish talking.";
     std::string backchannel = "low";     // "low", "mid", "high"
 
-    // Sampling, voice stability & context length (Haru-4B)
+    // Cascade LLM & TTS controls
+    std::string tts_voice = "ryan";      // Qwen3-TTS built-in speaker (ryan/aiden/serena/vivian/dylan/eric/sohee/ono_anna/uncle_fu)
+    float   tts_speed = 1.0f;            // [0.70 .. 1.40] Cascade TTS speaking speed
+    int     llm_max_tokens = 160;        // [40 .. 400] Max tokens per Cascade reply
+    int     llm_ctx_size = 4096;         // [1024 .. 8192] Cascade LLM context window
+
+    // Sampling, voice stability & context length (Haru-4B & Cascade LLM)
     double  temperature = 0.60;          // [0.0 .. 1.5]
     int     top_k = 25;                  // [0 .. 100]
     double  top_p = 0.92;                // [0.05 .. 1.0]
@@ -102,8 +111,15 @@ struct DaemonConfig {
     std::string speech_lib_path = "speech.dll"; // Loaded dynamically in --mode embedded (next to exe or PATH)
     std::string model_path = "haru-4b:q4_k";
     std::string compute_device = "auto"; // "auto", "gpu", "cpu", or device name from `speech devices` (e.g. "Vulkan0" on PS5)
-    std::string asr_model_path;          // Optional companion Qwen3-ASR GGUF for live "You:" HUD transcription in embedded mode
-    std::string asr_device = "cpu";      // Run companion ASR on CPU (0 GPU contention with Haru-4B) or Vulkan0
+    std::string asr_model_path;          // Companion/Cascade ASR GGUF (Qwen3-ASR / Parakeet-TDT-v3)
+    std::string asr_device = "cpu";      // Run ASR on CPU (0 GPU contention) or Vulkan0
+    std::string llm_model_path;          // Local Cascade LLM GGUF (Bielik / Qwen3 / Gemma 3 via llama.dll)
+    std::string tts_model_path;          // Local Cascade TTS (.onnx Piper via sherpa-onnx OR .gguf Qwen3-TTS via speech.dll)
+    std::string engine_mode = "haru";    // "haru" or "cascade"
+    std::string cascade_tts_voice = "ryan";
+    float       tts_speed = 1.0f;
+    int         llm_max_tokens = 160;
+    int         llm_ctx_size = 4096;
     std::string language = "en";         // Haru-4B declared languages: auto, de, en, es, fr, ja, ko, pt, ru, zh
     std::string bot_name = "Alex";
     std::string bot_gender = "male";     // "male" or "female"
@@ -127,6 +143,7 @@ struct DaemonConfig {
 
     ModelTuningConfig to_tuning() const {
         ModelTuningConfig t{};
+        t.engine_mode = engine_mode;
         t.language = language;
         t.bot_name = bot_name;
         t.bot_gender = bot_gender;
@@ -135,6 +152,10 @@ struct DaemonConfig {
         t.situation = situation;
         t.persona_prompt = persona_prompt;
         t.backchannel = backchannel;
+        t.tts_voice = cascade_tts_voice;
+        t.tts_speed = tts_speed;
+        t.llm_max_tokens = llm_max_tokens;
+        t.llm_ctx_size = llm_ctx_size;
         t.temperature = temperature;
         t.top_k = top_k;
         t.top_p = top_p;
@@ -153,6 +174,7 @@ struct DaemonConfig {
     }
 
     void apply_tuning(const ModelTuningConfig& t) {
+        engine_mode = t.engine_mode;
         language = t.language;
         bot_name = t.bot_name;
         bot_gender = t.bot_gender;
@@ -161,6 +183,10 @@ struct DaemonConfig {
         situation = t.situation;
         persona_prompt = t.persona_prompt;
         backchannel = t.backchannel;
+        cascade_tts_voice = t.tts_voice;
+        tts_speed = t.tts_speed;
+        llm_max_tokens = t.llm_max_tokens;
+        llm_ctx_size = t.llm_ctx_size;
         temperature = t.temperature;
         top_k = t.top_k;
         top_p = t.top_p;

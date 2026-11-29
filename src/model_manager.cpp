@@ -133,12 +133,50 @@ std::string basename_of(const std::string& p) {
 
 std::string guess_slot_from_name(const std::string& name) {
     const std::string low = to_lower(name);
+    if (low.size() > 5 && low.substr(low.size() - 5) == ".onnx") return "tts";
     if (low.find("haru") != std::string::npos) return "haru";
+    if (low.find("tts") != std::string::npos || low.find("piper") != std::string::npos ||
+        low.find("gosia") != std::string::npos || low.find("darkman") != std::string::npos ||
+        low.find("lessac") != std::string::npos || low.find("kokoro") != std::string::npos) {
+        return "tts";
+    }
     if (low.find("asr") != std::string::npos || low.find("whisper") != std::string::npos ||
-        low.find("qwen3-asr") != std::string::npos) {
+        low.find("parakeet") != std::string::npos || low.find("transcribe") != std::string::npos) {
         return "asr";
     }
+    if (low.find("bielik") != std::string::npos || low.find("qwen") != std::string::npos ||
+        low.find("gemma") != std::string::npos || low.find("llama") != std::string::npos ||
+        low.find("mistral") != std::string::npos || low.find("instruct") != std::string::npos ||
+        low.find("phi-") != std::string::npos) {
+        return "llm";
+    }
     return "other";
+}
+
+bool has_suffix_ci(const std::string& s, const char* suf) {
+    const size_t n = std::strlen(suf);
+    if (s.size() < n) return false;
+    return to_lower(s.substr(s.size() - n)) == suf;
+}
+
+std::string slot_label(ModelSlot s) {
+    switch (s) {
+        case ModelSlot::Haru: return "Haru-4B";
+        case ModelSlot::Asr:  return "ASR";
+        case ModelSlot::Llm:  return "Cascade LLM";
+        case ModelSlot::Tts:  return "Cascade TTS";
+    }
+    return "Model";
+}
+
+std::string slot_id_str(ModelSlot s) {
+    switch (s) {
+        case ModelSlot::Haru: return "haru";
+        case ModelSlot::Asr:  return "asr";
+        case ModelSlot::Llm:  return "llm";
+        case ModelSlot::Tts:  return "tts";
+    }
+    return "haru";
 }
 
 struct ParsedUrl {
@@ -369,6 +407,8 @@ struct ModelManager::Impl {
     mutable std::mutex mu;
     SlotState haru;
     SlotState asr;
+    SlotState llm;
+    SlotState tts;
     ModelTuningConfig tuning;
     ReloadCallback on_reload;
     LanguageCallback on_language;
@@ -376,8 +416,24 @@ struct ModelManager::Impl {
 
     bool is_pl() const { return console_lang == "pl"; }
 
-    SlotState& state_for(ModelSlot s) { return (s == ModelSlot::Haru) ? haru : asr; }
-    const SlotState& state_for(ModelSlot s) const { return (s == ModelSlot::Haru) ? haru : asr; }
+    SlotState& state_for(ModelSlot s) {
+        switch (s) {
+            case ModelSlot::Haru: return haru;
+            case ModelSlot::Asr:  return asr;
+            case ModelSlot::Llm:  return llm;
+            case ModelSlot::Tts:  return tts;
+        }
+        return haru;
+    }
+    const SlotState& state_for(ModelSlot s) const {
+        switch (s) {
+            case ModelSlot::Haru: return haru;
+            case ModelSlot::Asr:  return asr;
+            case ModelSlot::Llm:  return llm;
+            case ModelSlot::Tts:  return tts;
+        }
+        return haru;
+    }
 
     bool load_config() {
         std::ifstream f(config_path);
@@ -390,6 +446,13 @@ struct ModelManager::Impl {
             const std::string v = trim(line.substr(eq + 1));
             if (k == "haru_path") haru.custom_path = v;
             else if (k == "asr_path") asr.custom_path = v;
+            else if (k == "llm_path") llm.custom_path = v;
+            else if (k == "tts_path") tts.custom_path = v;
+            else if (k == "engine_mode") tuning.engine_mode = to_lower(v);
+            else if (k == "tts_voice") tuning.tts_voice = to_lower(v);
+            else if (k == "tts_speed") tuning.tts_speed = static_cast<float>(std::strtod(v.c_str(), nullptr));
+            else if (k == "llm_max_tokens") tuning.llm_max_tokens = std::atoi(v.c_str());
+            else if (k == "llm_ctx_size") tuning.llm_ctx_size = std::atoi(v.c_str());
             else if (k == "language" && ModelManager::is_supported_language(v)) tuning.language = to_lower(v);
             else if (k == "bot_name") tuning.bot_name = v;
             else if (k == "bot_gender") tuning.bot_gender = to_lower(v);
@@ -422,6 +485,13 @@ struct ModelManager::Impl {
         if (!f.good()) return;
         if (!haru.custom_path.empty()) f << "haru_path=" << sanitize_single_line(haru.custom_path, 512) << "\n";
         if (!asr.custom_path.empty()) f << "asr_path=" << sanitize_single_line(asr.custom_path, 512) << "\n";
+        if (!llm.custom_path.empty()) f << "llm_path=" << sanitize_single_line(llm.custom_path, 512) << "\n";
+        if (!tts.custom_path.empty()) f << "tts_path=" << sanitize_single_line(tts.custom_path, 512) << "\n";
+        f << "engine_mode=" << tuning.engine_mode << "\n";
+        f << "tts_voice=" << tuning.tts_voice << "\n";
+        f << "tts_speed=" << tuning.tts_speed << "\n";
+        f << "llm_max_tokens=" << tuning.llm_max_tokens << "\n";
+        f << "llm_ctx_size=" << tuning.llm_ctx_size << "\n";
         f << "language=" << tuning.language << "\n";
         f << "bot_name=" << sanitize_single_line(tuning.bot_name, 64) << "\n";
         f << "bot_gender=" << tuning.bot_gender << "\n";
@@ -919,6 +989,8 @@ ModelManager::ModelManager(std::string storage_dir, const ModelTuningConfig& def
     impl_->config_path = join_path(storage_dir, "models.cfg");
     impl_->haru.slot = ModelSlot::Haru;
     impl_->asr.slot = ModelSlot::Asr;
+    impl_->llm.slot = ModelSlot::Llm;
+    impl_->tts.slot = ModelSlot::Tts;
 
     const ConsoleLangResult cl = detect_console_language(storage_dir);
     impl_->console_lang = cl.code;
@@ -935,8 +1007,12 @@ ModelManager::ModelManager(std::string storage_dir, const ModelTuningConfig& def
 ModelManager::~ModelManager() {
     cancel_download(ModelSlot::Haru);
     cancel_download(ModelSlot::Asr);
+    cancel_download(ModelSlot::Llm);
+    cancel_download(ModelSlot::Tts);
     if (impl_->haru.dl_thread.joinable()) impl_->haru.dl_thread.join();
     if (impl_->asr.dl_thread.joinable()) impl_->asr.dl_thread.join();
+    if (impl_->llm.dl_thread.joinable()) impl_->llm.dl_thread.join();
+    if (impl_->tts.dl_thread.joinable()) impl_->tts.dl_thread.join();
 }
 
 void ModelManager::set_reload_callback(ReloadCallback cb) {
@@ -958,6 +1034,7 @@ const std::vector<LanguageOption>& ModelManager::supported_languages() {
     static const std::vector<LanguageOption> kLangs = {
         {"auto", "Auto"},
         {"en",   "English"},
+        {"pl",   "Polski (Cascade)"},
         {"de",   "Deutsch"},
         {"es",   "Espa\xC3\xB1ol"},
         {"fr",   "Fran\xC3\xA7" "ais"},
@@ -979,8 +1056,23 @@ bool ModelManager::is_supported_language(const std::string& lang_code) {
 }
 
 ModelTuningConfig ModelManager::sanitize_tuning(ModelTuningConfig t) {
+    const std::string em = to_lower(trim(t.engine_mode));
+    t.engine_mode = (em == "cascade") ? "cascade" : "haru";
+
     const std::string lang = to_lower(trim(t.language));
     t.language = is_supported_language(lang) ? lang : "en";
+
+    const std::string tv = to_lower(trim(t.tts_voice));
+    if (tv == "ryan" || tv == "aiden" || tv == "dylan" || tv == "eric" ||
+        tv == "serena" || tv == "vivian" || tv == "sohee" || tv == "ono_anna" || tv == "uncle_fu") {
+        t.tts_voice = tv;
+    } else {
+        t.tts_voice = (to_lower(trim(t.bot_gender)) == "female") ? "serena" : "ryan";
+    }
+    if (!std::isfinite(t.tts_speed)) t.tts_speed = 1.0f;
+    t.tts_speed = std::clamp(t.tts_speed, 0.70f, 1.40f);
+    t.llm_max_tokens = std::clamp(t.llm_max_tokens, 40, 400);
+    t.llm_ctx_size = std::clamp(t.llm_ctx_size, 1024, 8192);
 
     t.bot_name = sanitize_single_line(t.bot_name, 64);
     if (t.bot_name.empty()) t.bot_name = "Alex";
@@ -1479,14 +1571,16 @@ std::string ModelManager::tuning_json() const {
     }
     langs << "]";
 
-    char nums[512];
+    char nums[640];
     std::snprintf(nums, sizeof(nums),
+                  "\"tts_speed\":%.2f,\"llm_max_tokens\":%d,\"llm_ctx_size\":%d,"
                   "\"temperature\":%.2f,\"top_k\":%d,\"top_p\":%.2f,"
                   "\"guidance_scale\":%.2f,\"eop_bias\":%.2f,\"seed\":%lld,"
                   "\"max_seconds\":%d,\"speak_first\":%s,"
                   "\"idle_reset_seconds\":%d,\"gate_silence_when_idle\":%s,"
                   "\"vad_energy_threshold\":%.4f,\"vad_barge_in_multiplier\":%.2f,"
                   "\"mic_agc_max_gain\":%.2f,\"voice_active\":%s,\"voice_kb\":%.0f",
+                  static_cast<double>(t.tts_speed), t.llm_max_tokens, t.llm_ctx_size,
                   t.temperature, t.top_k, t.top_p,
                   t.guidance_scale, t.eop_bias, static_cast<long long>(t.seed),
                   t.max_seconds, t.speak_first ? "true" : "false",
@@ -1499,6 +1593,8 @@ std::string ModelManager::tuning_json() const {
 
     std::ostringstream oss;
     oss << "{\"console_language\":\"" << WebCallServer::json_escape(console_language())
+        << "\",\"engine_mode\":\"" << WebCallServer::json_escape(t.engine_mode)
+        << "\",\"tts_voice\":\"" << WebCallServer::json_escape(t.tts_voice)
         << "\",\"language\":\"" << WebCallServer::json_escape(t.language)
         << "\",\"bot_name\":\"" << WebCallServer::json_escape(t.bot_name)
         << "\",\"bot_gender\":\"" << WebCallServer::json_escape(t.bot_gender)
@@ -1520,12 +1616,27 @@ void ModelManager::set_loaded_state(ModelSlot slot, bool loaded, const std::stri
     if (!active_path.empty()) st.active_path = active_path;
 }
 
+bool ModelManager::parse_slot(const std::string& slot_str, ModelSlot& out) {
+    const std::string s = to_lower(trim(slot_str));
+    if (s == "haru") { out = ModelSlot::Haru; return true; }
+    if (s == "asr")  { out = ModelSlot::Asr;  return true; }
+    if (s == "llm")  { out = ModelSlot::Llm;  return true; }
+    if (s == "tts")  { out = ModelSlot::Tts;  return true; }
+    return false;
+}
+
 std::string ModelManager::default_filename(ModelSlot slot) {
-    return (slot == ModelSlot::Haru) ? "Haru-4B.gguf" : "Qwen3-ASR-0.6B.gguf";
+    switch (slot) {
+        case ModelSlot::Haru: return "Haru-4B.gguf";
+        case ModelSlot::Asr:  return "Qwen3-ASR-0.6B.gguf";
+        case ModelSlot::Llm:  return "Bielik-4.5B-v3.0-Instruct.Q8_0.gguf";
+        case ModelSlot::Tts:  return "pl_PL-gosia-medium.onnx";
+    }
+    return "Haru-4B.gguf";
 }
 
 std::string ModelManager::preset_url(ModelSlot slot, const std::string& quant) {
-    const std::string q = to_lower(quant);
+    const std::string q = to_lower(trim(quant));
     if (slot == ModelSlot::Haru) {
         if (q == "q4_k" || q == "q4") {
             return "https://huggingface.co/sakasegawa/Haru-4B-GGUF/resolve/main/Haru-4B-Q4_K.gguf";
@@ -1535,10 +1646,47 @@ std::string ModelManager::preset_url(ModelSlot slot, const std::string& quant) {
         }
         return "https://huggingface.co/sakasegawa/Haru-4B-GGUF/resolve/main/Haru-4B-Q8_0.gguf";
     }
-    if (q == "q4_k" || q == "q4") {
-        return "https://huggingface.co/sakasegawa/Qwen3-ASR-0.6B-GGUF/resolve/main/Qwen3-ASR-0.6B-Q4_K.gguf";
+    if (slot == ModelSlot::Asr) {
+        if (q == "parakeet_q8" || q == "parakeet") {
+            return "https://huggingface.co/sakasegawa/parakeet-tdt-0.6b-v3-GGUF/resolve/main/parakeet-tdt-0.6B-v3-Q8_0.gguf";
+        }
+        if (q == "qwen17_q4" || q == "qwen17") {
+            return "https://huggingface.co/sakasegawa/Qwen3-ASR-1.7B-GGUF/resolve/main/Qwen3-ASR-1.7B-Q4_K.gguf";
+        }
+        if (q == "q4_k" || q == "q4") {
+            return "https://huggingface.co/sakasegawa/Qwen3-ASR-0.6B-GGUF/resolve/main/Qwen3-ASR-0.6B-Q4_K.gguf";
+        }
+        return "https://huggingface.co/sakasegawa/Qwen3-ASR-0.6B-GGUF/resolve/main/Qwen3-ASR-0.6B-Q8_0.gguf";
     }
-    return "https://huggingface.co/sakasegawa/Qwen3-ASR-0.6B-GGUF/resolve/main/Qwen3-ASR-0.6B-Q8_0.gguf";
+    if (slot == ModelSlot::Llm) {
+        if (q == "bielik_1_5b") {
+            return "https://huggingface.co/speakleash/Bielik-1.5B-v3.0-Instruct-GGUF/resolve/main/Bielik-1.5B-v3.0-Instruct.Q8_0.gguf";
+        }
+        if (q == "bielik_11b") {
+            return "https://huggingface.co/speakleash/Bielik-11B-v3.2-Instruct-GGUF/resolve/main/Bielik-11B-v3.2-Instruct.Q4_K_M.gguf";
+        }
+        if (q == "qwen3_4b") {
+            return "https://huggingface.co/unsloth/Qwen3-4B-Instruct-2507-GGUF/resolve/main/Qwen3-4B-Instruct-2507-Q4_K_M.gguf";
+        }
+        if (q == "gemma3_4b") {
+            return "https://huggingface.co/unsloth/gemma-3-4b-it-GGUF/resolve/main/gemma-3-4b-it-Q4_K_M.gguf";
+        }
+        return "https://huggingface.co/speakleash/Bielik-4.5B-v3.0-Instruct-GGUF/resolve/main/Bielik-4.5B-v3.0-Instruct.Q8_0.gguf";
+    }
+    // ModelSlot::Tts
+    if (q == "piper_pl_darkman") {
+        return "https://huggingface.co/csukuangfj/vits-piper-pl_PL-darkman-medium/resolve/main/pl_PL-darkman-medium.onnx";
+    }
+    if (q == "piper_en_lessac") {
+        return "https://huggingface.co/csukuangfj/vits-piper-en_US-lessac-medium/resolve/main/en_US-lessac-medium.onnx";
+    }
+    if (q == "qwen3_tts_q8") {
+        return "https://huggingface.co/sakasegawa/Qwen3-TTS-12Hz-0.6B-CustomVoice-GGUF/resolve/main/Qwen3-TTS-12Hz-0.6B-CustomVoice-Q8_0.gguf";
+    }
+    if (q == "qwen3_tts_q4") {
+        return "https://huggingface.co/sakasegawa/Qwen3-TTS-12Hz-0.6B-CustomVoice-GGUF/resolve/main/Qwen3-TTS-12Hz-0.6B-CustomVoice-Q4_K.gguf";
+    }
+    return "https://huggingface.co/csukuangfj/vits-piper-pl_PL-gosia-medium/resolve/main/pl_PL-gosia-medium.onnx";
 }
 
 std::string ModelManager::translate_ps5_path(const std::string& input) {
@@ -1590,6 +1738,19 @@ bool ModelManager::is_valid_gguf_file(const std::string& path, uint64_t* out_siz
     return true;
 }
 
+bool ModelManager::is_valid_model_file(ModelSlot slot, const std::string& path, uint64_t* out_size) {
+    if (is_valid_gguf_file(path, out_size)) return true;
+    if (slot == ModelSlot::Tts && has_suffix_ci(path, ".onnx")) {
+        std::ifstream f(path, std::ios::binary | std::ios::ate);
+        if (!f.good()) return false;
+        const std::streamoff sz = f.tellg();
+        if (sz < 1024) return false;
+        if (out_size) *out_size = static_cast<uint64_t>(sz);
+        return true;
+    }
+    return false;
+}
+
 std::string ModelManager::resolve_model_path(ModelSlot slot, const std::string& configured_path) const {
     std::string custom;
     {
@@ -1598,28 +1759,39 @@ std::string ModelManager::resolve_model_path(ModelSlot slot, const std::string& 
     }
     if (!custom.empty()) {
         const std::string tr = translate_ps5_path(custom);
-        if (is_valid_gguf_file(tr)) return tr;
+        if (is_valid_model_file(slot, tr)) return tr;
     }
     if (!configured_path.empty() && to_lower(configured_path) != "auto") {
         const std::string tr = translate_ps5_path(configured_path);
-        if (is_valid_gguf_file(tr)) return tr;
+        if (is_valid_model_file(slot, tr)) return tr;
     }
 
-    const std::vector<std::string> names = (slot == ModelSlot::Haru)
-        ? std::vector<std::string>{"Haru-4B.gguf", "Haru-4B-Q8_0.gguf", "Haru-4B-Q6_K.gguf", "Haru-4B-Q5_K.gguf", "Haru-4B-Q4_K.gguf"}
-        : std::vector<std::string>{"Qwen3-ASR-0.6B.gguf", "Qwen3-ASR-0.6B-Q8_0.gguf", "Qwen3-ASR-0.6B-Q6_K.gguf", "Qwen3-ASR-0.6B-Q4_K.gguf"};
+    std::vector<std::string> names;
+    if (slot == ModelSlot::Haru) {
+        names = {"Haru-4B.gguf", "Haru-4B-Q8_0.gguf", "Haru-4B-Q6_K.gguf", "Haru-4B-Q5_K.gguf", "Haru-4B-Q4_K.gguf"};
+    } else if (slot == ModelSlot::Asr) {
+        names = {"Qwen3-ASR-0.6B.gguf", "Qwen3-ASR-0.6B-Q8_0.gguf", "Qwen3-ASR-0.6B-Q6_K.gguf", "Qwen3-ASR-0.6B-Q4_K.gguf",
+                 "parakeet-tdt-0.6B-v3-Q8_0.gguf", "parakeet-tdt-0.6B-v3-F16.gguf", "Qwen3-ASR-1.7B-Q4_K.gguf", "Qwen3-ASR-1.7B-Q8_0.gguf"};
+    } else if (slot == ModelSlot::Llm) {
+        names = {"Bielik-4.5B-v3.0-Instruct.Q8_0.gguf", "Bielik-1.5B-v3.0-Instruct.Q8_0.gguf",
+                 "Bielik-11B-v3.2-Instruct.Q4_K_M.gguf", "Qwen3-4B-Instruct-2507-Q4_K_M.gguf",
+                 "gemma-3-4b-it-Q4_K_M.gguf"};
+    } else {
+        names = {"pl_PL-gosia-medium.onnx", "pl_PL-darkman-medium.onnx", "en_US-lessac-medium.onnx",
+                 "Qwen3-TTS-12Hz-0.6B-CustomVoice-Q8_0.gguf", "Qwen3-TTS-12Hz-0.6B-CustomVoice-Q4_K.gguf"};
+    }
 
     for (const auto& dir : impl_->search_dirs()) {
         for (const auto& name : names) {
             const std::string cand = join_path(dir, name);
-            if (is_valid_gguf_file(cand)) return cand;
+            if (is_valid_model_file(slot, cand)) return cand;
         }
     }
 
-    // Fallback: match any scanned *.gguf whose filename indicates the slot
-    const std::string want_slot = (slot == ModelSlot::Haru) ? "haru" : "asr";
+    // Fallback: match any scanned *.gguf / *.onnx whose filename indicates the slot
+    const std::string want_slot = slot_id_str(slot);
     for (const auto& g : scan_gguf_files()) {
-        if (g.guessed_slot == want_slot) return g.path;
+        if (g.guessed_slot == want_slot && is_valid_model_file(slot, g.path)) return g.path;
     }
     return {};
 }
@@ -1628,7 +1800,9 @@ std::vector<DiscoveredGguf> ModelManager::scan_gguf_files() const {
     std::vector<DiscoveredGguf> found;
     auto push_if_new = [&](const std::string& full_path) {
         uint64_t sz = 0;
-        if (!is_valid_gguf_file(full_path, &sz)) return;
+        const bool ok_gguf = is_valid_gguf_file(full_path, &sz);
+        const bool ok_onnx = !ok_gguf && is_valid_model_file(ModelSlot::Tts, full_path, &sz);
+        if (!ok_gguf && !ok_onnx) return;
         const std::string low = to_lower(full_path);
         for (const auto& e : found) {
             if (to_lower(e.path) == low) return;
@@ -1645,22 +1819,24 @@ std::vector<DiscoveredGguf> ModelManager::scan_gguf_files() const {
     for (const auto& dir : impl_->search_dirs()) {
         if (!dir_exists(dir)) continue;
 #if defined(_WIN32)
-        WIN32_FIND_DATAA fd{};
-        HANDLE h = FindFirstFileA(join_path(dir, "*.gguf").c_str(), &fd);
-        if (h != INVALID_HANDLE_VALUE) {
-            do {
-                if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
-                    push_if_new(join_path(dir, fd.cFileName));
-                }
-            } while (FindNextFileA(h, &fd));
-            FindClose(h);
+        for (const char* pat : {"*.gguf", "*.onnx"}) {
+            WIN32_FIND_DATAA fd{};
+            HANDLE h = FindFirstFileA(join_path(dir, pat).c_str(), &fd);
+            if (h != INVALID_HANDLE_VALUE) {
+                do {
+                    if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
+                        push_if_new(join_path(dir, fd.cFileName));
+                    }
+                } while (FindNextFileA(h, &fd));
+                FindClose(h);
+            }
         }
 #else
         DIR* d = opendir(dir.c_str());
         if (d) {
             while (dirent* ent = readdir(d)) {
                 const std::string nm = ent->d_name;
-                if (nm.size() > 5 && to_lower(nm.substr(nm.size() - 5)) == ".gguf") {
+                if (has_suffix_ci(nm, ".gguf") || has_suffix_ci(nm, ".onnx")) {
                     push_if_new(join_path(dir, nm));
                 }
             }
@@ -1675,8 +1851,8 @@ bool ModelManager::set_path_or_url(ModelSlot slot, const std::string& path_or_ur
     const std::string cleaned = trim(path_or_url);
     if (cleaned.empty()) {
         message_out = impl_->is_pl()
-            ? "Podaj sciezke pliku .gguf lub adres URL (https:// / ftp://)."
-            : "Enter a .gguf file path or URL (https:// / ftp://).";
+            ? "Podaj sciezke pliku modelu (.gguf/.onnx) lub adres URL (https:// / ftp://)."
+            : "Enter a model file path (.gguf/.onnx) or URL (https:// / ftp://).";
         return false;
     }
 
@@ -1687,10 +1863,10 @@ bool ModelManager::set_path_or_url(ModelSlot slot, const std::string& path_or_ur
 
     const std::string resolved = translate_ps5_path(cleaned);
     uint64_t sz = 0;
-    if (!is_valid_gguf_file(resolved, &sz)) {
+    if (!is_valid_model_file(slot, resolved, &sz)) {
         message_out = (impl_->is_pl()
-            ? "Nie znaleziono poprawnego pliku GGUF pod sciezka: "
-            : "Valid GGUF file not found at: ") + resolved;
+            ? "Nie znaleziono poprawnego pliku modelu pod sciezka: "
+            : "Valid model file not found at: ") + resolved;
         return false;
     }
 
@@ -1705,7 +1881,7 @@ bool ModelManager::set_path_or_url(ModelSlot slot, const std::string& path_or_ur
         cb = impl_->on_reload;
     }
     std::printf("[PS5Buddy][Models] Pointed %s -> %s (%.1f MB)\n",
-                (slot == ModelSlot::Haru ? "Haru-4B" : "Qwen3-ASR"),
+                slot_label(slot).c_str(),
                 resolved.c_str(), static_cast<double>(sz) / (1024.0 * 1024.0));
     std::fflush(stdout);
     if (cb) cb(slot, resolved);
@@ -1748,11 +1924,25 @@ bool ModelManager::start_url_download(ModelSlot slot, const std::string& url, st
     }
     if (old_thread.joinable()) old_thread.join();
 
-    const std::string dest_path = join_path(impl_->storage_dir, default_filename(slot));
+    // Preserve distinct model filename from URL for multi-model slots (LLM / TTS / ASR)
+    std::string target_name = default_filename(slot);
+    {
+        std::string url_path = check.path;
+        const size_t qm = url_path.find('?');
+        if (qm != std::string::npos) url_path.erase(qm);
+        const std::string base = basename_of(url_path);
+        const bool valid_ext = has_suffix_ci(base, ".gguf") || (slot == ModelSlot::Tts && has_suffix_ci(base, ".onnx"));
+        if (valid_ext && base.size() >= 6 && base.size() <= 128 &&
+            base.find("..") == std::string::npos && base.find('/') == std::string::npos && base.find('\\') == std::string::npos) {
+            target_name = base;
+        }
+    }
+
+    const std::string dest_path = join_path(impl_->storage_dir, target_name);
     const std::string part_path = dest_path + ".part";
 
     std::printf("[PS5Buddy][Models] Starting download (%s) %s -> %s\n",
-                (slot == ModelSlot::Haru ? "Haru-4B" : "Qwen3-ASR"),
+                slot_label(slot).c_str(),
                 url.c_str(), dest_path.c_str());
     std::fflush(stdout);
 
@@ -1766,11 +1956,11 @@ bool ModelManager::start_url_download(ModelSlot slot, const std::string& url, st
 
         if (ok) {
             uint64_t sz = 0;
-            if (!is_valid_gguf_file(part_path, &sz)) {
+            if (!is_valid_model_file(slot, part_path, &sz)) {
                 ok = false;
                 err = impl_->is_pl()
-                    ? "Pobrany plik nie ma naglowka GGUF (zly URL lub przekierowanie?)"
-                    : "Downloaded file is not a valid GGUF (bad URL or redirect?)";
+                    ? "Pobrany plik nie jest poprawnym modelem (.gguf/.onnx)"
+                    : "Downloaded file is not a valid model (.gguf/.onnx)";
             } else if (!replace_file_atomic(part_path, dest_path)) {
                 ok = false;
                 err = (impl_->is_pl() ? "Nie udalo sie zapisac docelowego pliku: " : "Failed to save file: ") + dest_path;
@@ -1778,6 +1968,26 @@ bool ModelManager::start_url_download(ModelSlot slot, const std::string& url, st
         }
         if (!ok) {
             (void)std::remove(part_path.c_str());
+        }
+
+        // For Piper .onnx voices over HTTP/HTTPS, automatically fetch sibling tokens.txt alongside it!
+        if (ok && slot == ModelSlot::Tts && has_suffix_ci(dest_path, ".onnx") && !is_ftp) {
+            const size_t slash = url.rfind('/');
+            if (slash != std::string::npos) {
+                const std::string tok_url = url.substr(0, slash + 1) + "tokens.txt";
+                const std::string stem = dest_path.substr(0, dest_path.size() - 5);
+                const std::string tok_dst = stem + ".tokens.txt";
+                const std::string tok_part = tok_dst + ".part";
+                std::string tok_err;
+                if (impl_->download_http_or_https(st, tok_url, tok_part, tok_err)) {
+                    (void)replace_file_atomic(tok_part, tok_dst);
+                    std::printf("[PS5Buddy][Models] Downloaded companion Piper tokens -> %s\n", tok_dst.c_str());
+                    std::fflush(stdout);
+                } else {
+                    (void)std::remove(tok_part.c_str());
+                    std::fprintf(stderr, "[PS5Buddy][Models] Note: sibling tokens.txt fetch skipped (%s)\n", tok_err.c_str());
+                }
+            }
         }
 
         ReloadCallback cb;
@@ -1816,8 +2026,8 @@ void ModelManager::cancel_download(ModelSlot slot) {
 
 ModelSlotStatus ModelManager::status(ModelSlot slot) const {
     ModelSlotStatus out{};
-    out.slot_id = (slot == ModelSlot::Haru) ? "haru" : "asr";
-    out.display_name = (slot == ModelSlot::Haru) ? "Haru-4B" : "Qwen3-ASR-0.6B";
+    out.slot_id = slot_id_str(slot);
+    out.display_name = slot_label(slot);
 
     {
         std::lock_guard<std::mutex> lk(impl_->mu);
@@ -1837,7 +2047,7 @@ ModelSlotStatus ModelManager::status(ModelSlot slot) const {
         out.active_path = resolve_model_path(slot, "auto");
     }
     uint64_t sz = 0;
-    if (!out.active_path.empty() && is_valid_gguf_file(out.active_path, &sz)) {
+    if (!out.active_path.empty() && is_valid_model_file(slot, out.active_path, &sz)) {
         out.installed = true;
         out.size_mb = static_cast<double>(sz) / (1024.0 * 1024.0);
     }
@@ -1873,7 +2083,9 @@ std::string ModelManager::status_json() const {
 
     const ModelSlotStatus h = status(ModelSlot::Haru);
     const ModelSlotStatus a = status(ModelSlot::Asr);
-    const std::string cur_lang = language();
+    const ModelSlotStatus l = status(ModelSlot::Llm);
+    const ModelSlotStatus t = status(ModelSlot::Tts);
+    const ModelTuningConfig cur_t = tuning();
     std::ostringstream langs;
     langs << "[";
     const auto& supported = supported_languages();
@@ -1885,9 +2097,11 @@ std::string ModelManager::status_json() const {
     langs << "]";
     return "{\"storage_dir\":\"" + WebCallServer::json_escape(to_ps5_display_path(impl_->storage_dir)) +
            "\",\"console_language\":\"" + WebCallServer::json_escape(console_language()) +
-           "\",\"language\":\"" + WebCallServer::json_escape(cur_lang) +
+           "\",\"engine_mode\":\"" + WebCallServer::json_escape(cur_t.engine_mode) +
+           "\",\"language\":\"" + WebCallServer::json_escape(cur_t.language) +
            "\",\"supported_languages\":" + langs.str() +
-           ",\"haru\":" + fmt_slot(h) + ",\"asr\":" + fmt_slot(a) + "}";
+           ",\"haru\":" + fmt_slot(h) + ",\"asr\":" + fmt_slot(a) +
+           ",\"llm\":" + fmt_slot(l) + ",\"tts\":" + fmt_slot(t) + "}";
 }
 
 std::string ModelManager::scan_json() const {

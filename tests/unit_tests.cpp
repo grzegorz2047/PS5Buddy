@@ -4,6 +4,8 @@
 #include "ps5buddy/dualsense_hid.hpp"
 #include "ps5buddy/http_client.hpp"
 #include "ps5buddy/i18n.hpp"
+#include "ps5buddy/local_llm.hpp"
+#include "ps5buddy/local_tts.hpp"
 #include "ps5buddy/memory_watchdog.hpp"
 #include "ps5buddy/model_manager.hpp"
 #include "ps5buddy/qr_code.hpp"
@@ -1138,6 +1140,32 @@ void test_model_manager_and_api() {
           "Haru Q8_0 preset URL");
     CHECK(ps5buddy::ModelManager::preset_url(ps5buddy::ModelSlot::Asr, "q4_k").find("Qwen3-ASR-0.6B-Q4_K.gguf") != std::string::npos,
           "ASR Q4_K preset URL");
+    CHECK(ps5buddy::ModelManager::preset_url(ps5buddy::ModelSlot::Asr, "parakeet_q8").find("parakeet-tdt-0.6B-v3-Q8_0.gguf") != std::string::npos,
+          "ASR Parakeet EU/PL preset URL");
+    CHECK(ps5buddy::ModelManager::preset_url(ps5buddy::ModelSlot::Llm, "bielik_4_5b").find("Bielik-4.5B-v3.0-Instruct.Q8_0.gguf") != std::string::npos,
+          "LLM Bielik 4.5B preset URL");
+    CHECK(ps5buddy::ModelManager::preset_url(ps5buddy::ModelSlot::Llm, "bielik_1_5b").find("Bielik-1.5B-v3.0-Instruct.Q8_0.gguf") != std::string::npos,
+          "LLM Bielik 1.5B preset URL");
+    CHECK(ps5buddy::ModelManager::preset_url(ps5buddy::ModelSlot::Llm, "bielik_11b").find("Bielik-11B-v3.2-Instruct.Q4_K_M.gguf") != std::string::npos,
+          "LLM Bielik 11B preset URL");
+    CHECK(ps5buddy::ModelManager::preset_url(ps5buddy::ModelSlot::Llm, "qwen3_4b").find("Qwen3-4B-Instruct-2507-Q4_K_M.gguf") != std::string::npos,
+          "LLM Qwen3-4B preset URL");
+    CHECK(ps5buddy::ModelManager::preset_url(ps5buddy::ModelSlot::Llm, "gemma3_4b").find("gemma-3-4b-it-Q4_K_M.gguf") != std::string::npos,
+          "LLM Gemma-3-4B preset URL");
+    CHECK(ps5buddy::ModelManager::preset_url(ps5buddy::ModelSlot::Tts, "piper_pl_gosia").find("pl_PL-gosia-medium.onnx") != std::string::npos,
+          "TTS Piper PL Gosia preset URL");
+    CHECK(ps5buddy::ModelManager::preset_url(ps5buddy::ModelSlot::Tts, "qwen3_tts_q8").find("Qwen3-TTS-12Hz-0.6B-CustomVoice-Q8_0.gguf") != std::string::npos,
+          "TTS Qwen3-TTS preset URL");
+
+    // Verify Cascade LLM/TTS pure helpers & ONNX validation
+    CHECK(ps5buddy::LocalLlmEngine::strip_think_and_markdown("<think>hidden</think> **Czesc!**\nJak leci?") == "Czesc! Jak leci?",
+          "LocalLlmEngine strips <think> blocks and markdown");
+    const auto sents = ps5buddy::LocalPiperTtsEngine::split_into_sentences("Pierwsze zdanie tutaj. Drugie zdanie po polsku!");
+    CHECK(sents.size() == 2 && sents[0] == "Pierwsze zdanie tutaj.", "LocalPiperTtsEngine splits sentences cleanly");
+    ps5buddy::ModelSlot ps = ps5buddy::ModelSlot::Haru;
+    CHECK(ps5buddy::ModelManager::parse_slot("llm", ps) && ps == ps5buddy::ModelSlot::Llm, "parse_slot llm");
+    CHECK(ps5buddy::ModelManager::parse_slot("tts", ps) && ps == ps5buddy::ModelSlot::Tts, "parse_slot tts");
+    CHECK(ps5buddy::ModelManager::is_supported_language("pl"), "Polish language supported for Cascade");
 
     // 2. Temporary workspace for isolated GGUF, models.cfg, HTTP streaming download, and REST API tests
     const fs::path tmp = fs::temp_directory_path() / "ps5buddy_test_models";
@@ -1443,6 +1471,41 @@ void test_model_tuning_and_voice_lock() {
                 "127.0.0.1", kPort, "/api/tuning", "application/json",
                 reinterpret_cast<const uint8_t*>(body.data()), body.size(), 3000);
             CHECK(r_restore.status_code == 200, "restore custom tuning for persistence test");
+        }
+
+        // Verify Cascade engine_mode + LLM/TTS slots persist cleanly
+        {
+            const fs::path fake_llm = tmp / "Bielik-4.5B-v3.0-Instruct.Q8_0.gguf";
+            const fs::path fake_tts = tmp / "pl_PL-gosia-medium.onnx";
+            {
+                std::ofstream f(fake_llm, std::ios::binary);
+                f.write("GGUF\x03\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x01\x02\x03\x04", 20);
+            }
+            {
+                std::ofstream f(fake_tts, std::ios::binary);
+                std::string pad(2048, '\x55');
+                f.write(pad.data(), static_cast<std::streamsize>(pad.size()));
+            }
+            std::string pmsg;
+            CHECK(mm.set_path_or_url(ps5buddy::ModelSlot::Llm, fake_llm.string(), pmsg), "set LLM slot path");
+            CHECK(mm.set_path_or_url(ps5buddy::ModelSlot::Tts, fake_tts.string(), pmsg), "set TTS .onnx slot path");
+            const std::string status_j = mm.status_json();
+            CHECK(status_j.find("\"llm\":{") != std::string::npos && status_j.find("\"tts\":{") != std::string::npos,
+                  "status_json exposes llm and tts slots");
+
+            const std::string mode_body = "{\"engine_mode\":\"cascade\",\"tts_voice\":\"serena\",\"tts_speed\":1.15,\"llm_max_tokens\":220,\"llm_ctx_size\":8192}";
+            const auto r_mode = ps5buddy::http_post(
+                "127.0.0.1", kPort, "/api/tuning", "application/json",
+                reinterpret_cast<const uint8_t*>(mode_body.data()), mode_body.size(), 3000);
+            CHECK(r_mode.status_code == 200 && mm.tuning().engine_mode == "cascade" &&
+                      mm.tuning().tts_voice == "serena" && mm.tuning().llm_max_tokens == 220 &&
+                      mm.tuning().llm_ctx_size == 8192,
+                  "POST /api/tuning switches engine_mode to cascade and applies LLM/TTS params");
+            // Switch back to haru before restoring Klara state below
+            const std::string back_body = "{\"engine_mode\":\"haru\"}";
+            (void)ps5buddy::http_post(
+                "127.0.0.1", kPort, "/api/tuning", "application/json",
+                reinterpret_cast<const uint8_t*>(back_body.data()), back_body.size(), 3000);
         }
 
         // Manual session reset endpoint

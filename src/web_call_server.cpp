@@ -1170,7 +1170,8 @@ struct WebCallServer::Impl {
                 send_http_response(st, 503, "Service Unavailable", "application/json; charset=utf-8", "{\"ok\":false,\"message\":\"model manager disabled\"}", true);
             } else {
                 const std::string slot_s = to_lower_copy(json_get_str(body, "slot"));
-                const ModelSlot slot = (slot_s == "asr") ? ModelSlot::Asr : ModelSlot::Haru;
+                ModelSlot slot = ModelSlot::Haru;
+                (void)ModelManager::parse_slot(slot_s, slot);
                 const std::string url = json_get_str(body, "url");
                 const std::string quant = json_get_str(body, "quant");
                 std::string msg;
@@ -1187,7 +1188,8 @@ struct WebCallServer::Impl {
                 send_http_response(st, 503, "Service Unavailable", "application/json; charset=utf-8", "{\"ok\":false,\"message\":\"model manager disabled\"}", true);
             } else {
                 const std::string slot_s = to_lower_copy(json_get_str(body, "slot"));
-                const ModelSlot slot = (slot_s == "asr") ? ModelSlot::Asr : ModelSlot::Haru;
+                ModelSlot slot = ModelSlot::Haru;
+                (void)ModelManager::parse_slot(slot_s, slot);
                 const std::string val = json_get_str(body, "path");
                 std::string msg;
                 const bool ok = cfg.model_mgr->set_path_or_url(slot, val, msg);
@@ -1199,7 +1201,9 @@ struct WebCallServer::Impl {
             const std::string body = read_post_body();
             if (cfg.model_mgr) {
                 const std::string slot_s = to_lower_copy(json_get_str(body, "slot"));
-                cfg.model_mgr->cancel_download((slot_s == "asr") ? ModelSlot::Asr : ModelSlot::Haru);
+                ModelSlot slot = ModelSlot::Haru;
+                (void)ModelManager::parse_slot(slot_s, slot);
+                cfg.model_mgr->cancel_download(slot);
             }
             send_http_response(st, 200, "OK", "application/json; charset=utf-8", "{\"ok\":true}", true);
         } else if (method == "POST" && path == "/api/models/language") {
@@ -1236,6 +1240,11 @@ struct WebCallServer::Impl {
                     std::string sv;
                     double nv = 0.0;
                     bool bv = false;
+                    if (json_get_str_opt(body, "engine_mode", sv)) next.engine_mode = sv;
+                    if (json_get_str_opt(body, "tts_voice", sv)) next.tts_voice = sv;
+                    if (json_get_num(body, "tts_speed", nv)) next.tts_speed = static_cast<float>(nv);
+                    if (json_get_num(body, "llm_max_tokens", nv)) next.llm_max_tokens = static_cast<int>(nv);
+                    if (json_get_num(body, "llm_ctx_size", nv)) next.llm_ctx_size = static_cast<int>(nv);
                     if (json_get_str_opt(body, "language", sv)) next.language = sv;
                     if (json_get_str_opt(body, "bot_name", sv)) next.bot_name = sv;
                     if (json_get_str_opt(body, "bot_gender", sv)) next.bot_gender = sv;
