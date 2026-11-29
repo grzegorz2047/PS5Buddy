@@ -740,6 +740,9 @@ private:
         uint32_t rs_in_rate = 0;
         uint16_t rs_in_ch = 0;
 
+        const auto idle_period = std::chrono::microseconds(
+            (static_cast<int64_t>(cfg_.period_frames) * 1000000LL) /
+            std::max<uint32_t>(1, cfg_.sample_rate));
         auto last_rx = std::chrono::steady_clock::now() - std::chrono::seconds(1);
         auto next_idle_tick = std::chrono::steady_clock::now();
 
@@ -749,12 +752,12 @@ private:
             WSAPOLLFD pfd{};
             pfd.fd = sock_;
             pfd.events = POLLIN;
-            readable = (WSAPoll(&pfd, 1, 20) > 0 && (pfd.revents & POLLIN));
+            readable = (WSAPoll(&pfd, 1, 10) > 0 && (pfd.revents & POLLIN));
 #else
             pollfd pfd{};
             pfd.fd = sock_;
             pfd.events = POLLIN;
-            readable = (::poll(&pfd, 1, 20) > 0 && (pfd.revents & POLLIN));
+            readable = (::poll(&pfd, 1, 10) > 0 && (pfd.revents & POLLIN));
 #endif
             if (!running_.load()) break;
 
@@ -774,7 +777,7 @@ private:
 
                     if (frames > 0 && on_capture_) {
                         last_rx = std::chrono::steady_clock::now();
-                        next_idle_tick = last_rx + std::chrono::milliseconds(20);
+                        next_idle_tick = last_rx + std::chrono::milliseconds(300);
                         if (hdr.flags & kPs5MicFlagMuted) {
                             const size_t out_f = (frames * cfg_.sample_rate) / rate;
                             if (converted.size() < out_f * cfg_.capture_channels) {
@@ -802,13 +805,21 @@ private:
                     }
                 }
             } else {
-                // Keep 7.5 Hz Haru-4B cadence ticking smoothly with silence while awaiting UDP mic
+                // Keep 7.5 Hz Haru-4B cadence ticking strictly at 1.0x real-time ONLY when no UDP sender is active
+                // (>300 ms silence gap so 133.3 ms bursts from --mode forward never trigger fake silence injection!)
                 const auto now = std::chrono::steady_clock::now();
-                if (now - last_rx >= std::chrono::milliseconds(60) && now >= next_idle_tick) {
-                    if (on_capture_) {
-                        on_capture_(silence.data(), cfg_.period_frames);
+                if (now - last_rx >= std::chrono::milliseconds(300) && now >= next_idle_tick) {
+                    int emitted = 0;
+                    while (now >= next_idle_tick && emitted < 2) {
+                        if (on_capture_) {
+                            on_capture_(silence.data(), cfg_.period_frames);
+                        }
+                        next_idle_tick += idle_period;
+                        ++emitted;
                     }
-                    next_idle_tick = now + std::chrono::milliseconds(20);
+                    if (now - next_idle_tick > std::chrono::milliseconds(100)) {
+                        next_idle_tick = now + idle_period;
+                    }
                 }
             }
         }

@@ -12,9 +12,8 @@ namespace ps5buddy {
 
 namespace {
 
-size_t compute_ring_samples(uint32_t sample_rate, uint16_t channels) {
-    // ~0.6s preallocated capacity (at 48kHz stereo -> 57600 -> power-of-2 = 65536 = 128 KB)
-    const size_t raw = (static_cast<size_t>(sample_rate) * channels * 6) / 10;
+size_t compute_ring_samples(uint32_t sample_rate, uint16_t channels, uint32_t tenths_sec) {
+    const size_t raw = (static_cast<size_t>(sample_rate) * channels * tenths_sec) / 10;
     return std::max<size_t>(raw, kHaruFrameSamples * 4);
 }
 
@@ -42,8 +41,8 @@ const char* backend_state_str(BackendState st) {
 
 VoiceDaemon::VoiceDaemon(DaemonConfig cfg)
     : cfg_(std::move(cfg))
-    , capture_ring_(compute_ring_samples(cfg_.hw_sample_rate, cfg_.hw_capture_channels))
-    , playback_ring_(compute_ring_samples(cfg_.hw_sample_rate, cfg_.hw_playback_channels))
+    , capture_ring_(compute_ring_samples(cfg_.hw_sample_rate, cfg_.hw_capture_channels, 8))
+    , playback_ring_(compute_ring_samples(cfg_.hw_sample_rate, cfg_.hw_playback_channels, 20))
     , capture_resampler_(cfg_.hw_sample_rate, cfg_.hw_capture_channels, kHaruSampleRate, kHaruChannels)
     , playback_resampler_(kHaruSampleRate, kHaruChannels, cfg_.hw_sample_rate, cfg_.hw_playback_channels)
     , vad_(cfg_.vad_energy_threshold, cfg_.vad_barge_in_multiplier, cfg_.vad_hangover_frames) {
@@ -181,9 +180,9 @@ void VoiceDaemon::on_hw_playback(int16_t* frames, size_t frame_count) {
     if (!frames || frame_count == 0) return;
     const size_t wanted = frame_count * cfg_.hw_playback_channels;
 
-    // Jitter prebuffer (~140 ms) prevents 20 ms WinMM underrun clicks between 133 ms Haru frames
+    // Jitter prebuffer (~200 ms = 1.5 Haru frames) absorbs Wi-Fi/Vulkan spikes without WinMM underrun clicks
     const size_t prime_threshold =
-        (static_cast<size_t>(cfg_.hw_sample_rate) * cfg_.hw_playback_channels * 14) / 100;
+        (static_cast<size_t>(cfg_.hw_sample_rate) * cfg_.hw_playback_channels * 20) / 100;
     if (!playback_primed_.load(std::memory_order_relaxed)) {
         if (playback_ring_.available_read() < prime_threshold) {
             std::memset(frames, 0, wanted * sizeof(int16_t));
