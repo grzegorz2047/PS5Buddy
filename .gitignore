@@ -1,0 +1,12 @@
+build/
+dist/
+out/
+.vs/
+*.exe
+*.obj
+*.pdb
+*.ilk
+*.gguf
+*.wav
+__pycache__/
+.DS_Store

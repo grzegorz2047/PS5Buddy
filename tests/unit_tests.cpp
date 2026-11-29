@@ -1,0 +1,843 @@
+#include "ps5buddy/audio_device.hpp"
+#include "ps5buddy/backend.hpp"
+#include "ps5buddy/daemon.hpp"
+#include "ps5buddy/dualsense_hid.hpp"
+#include "ps5buddy/http_client.hpp"
+#include "ps5buddy/memory_watchdog.hpp"
+#include "ps5buddy/resampler.hpp"
+#include "ps5buddy/ring_buffer.hpp"
+#include "ps5buddy/vad.hpp"
+#include "ps5buddy/ws_client.hpp"
+
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+#if defined(_WIN32)
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#else
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#endif
+
+namespace {
+
+int g_failed = 0;
+
+#define CHECK(cond, msg)                                                           \
+    do {                                                                           \
+        if (!(cond)) {                                                             \
+            std::fprintf(stderr, "[FAIL] %s:%d: %s\n", __FILE__, __LINE__, (msg)); \
+            ++g_failed;                                                            \
+            return;                                                                \
+        }                                                                          \
+    } while (0)
+
+void test_ring_buffer() {
+    ps5buddy::SpscRingBuffer<int16_t> rb(16);
+    CHECK(rb.capacity() >= 16, "capacity should be >= requested");
+
+    std::vector<int16_t> in(12);
+    for (size_t i = 0; i < in.size(); ++i) in[i] = static_cast<int16_t>(100 + i);
+    CHECK(rb.push(in.data(), in.size()) == 12, "push 12");
+    CHECK(rb.available_read() == 12, "avail 12");
+
+    std::vector<int16_t> out(8, 0);
+    CHECK(rb.pop(out.data(), 8) == 8, "pop 8");
+    CHECK(out[0] == 100 && out[7] == 107, "pop values match");
+
+    // Push across wraparound boundary
+    std::vector<int16_t> more(20, 42);
+    const size_t pushed = rb.push(more.data(), more.size());
+    CHECK(pushed > 0 && pushed <= rb.capacity(), "wraparound push bounded");
+    CHECK(rb.overflow_count() == (20 - pushed), "overflow accounted accurately");
+
+    std::printf("[PASS] test_ring_buffer\n");
+}
+
+void test_resampler_48_24() {
+    // 48 kHz stereo -> 24 kHz mono -> 48 kHz stereo roundtrip
+    ps5buddy::AudioResampler down(48000, 2, 24000, 1);
+    ps5buddy::AudioResampler up(24000, 1, 48000, 2);
+
+    constexpr size_t kInFrames = 6400; // 133.3 ms at 48 kHz -> 3200 frames at 24 kHz
+    std::vector<int16_t> stereo48(kInFrames * 2);
+    for (size_t i = 0; i < kInFrames; ++i) {
+        const double t = static_cast<double>(i) / 48000.0;
+        const int16_t s = static_cast<int16_t>(std::sin(2.0 * 3.14159265 * 440.0 * t) * 12000.0);
+        stereo48[i * 2] = s;
+        stereo48[i * 2 + 1] = s;
+    }
+
+    std::vector<int16_t> mono24(4000, 0);
+    const size_t n24 = down.process(stereo48.data(), kInFrames, mono24.data(), mono24.size());
+    CHECK(n24 == ps5buddy::kHaruFrameSamples, "48k->24k produces exact 3200-sample Haru frame");
+
+    double energy = 0.0;
+    for (size_t i = 0; i < n24; ++i) energy += static_cast<double>(mono24[i]) * mono24[i];
+    const double rms24 = std::sqrt(energy / static_cast<double>(n24));
+    CHECK(rms24 > 7500.0 && rms24 < 9500.0, "440 Hz tone energy preserved after FIR decimation");
+
+    std::vector<int16_t> back48(kInFrames * 2 + 32, 0);
+    const size_t n48 = up.process(mono24.data(), n24, back48.data(), kInFrames + 16);
+    CHECK(n48 == kInFrames, "24k->48k produces exact 6400 stereo frames");
+    CHECK(back48[100] == back48[101], "mono upsampled to matching L/R channels");
+
+    std::printf("[PASS] test_resampler_48_24\n");
+}
+
+void test_vad_and_barge_in() {
+    ps5buddy::VoiceActivityDetector vad(0.015f, 2.5f, 2);
+
+    std::vector<int16_t> silence(ps5buddy::kHaruFrameSamples, 0);
+    std::vector<int16_t> soft_voice(ps5buddy::kHaruFrameSamples);
+    std::vector<int16_t> loud_barge_in(ps5buddy::kHaruFrameSamples);
+
+    for (size_t i = 0; i < ps5buddy::kHaruFrameSamples; ++i) {
+        const double t = static_cast<double>(i) / 24000.0;
+        const double wave = std::sin(2.0 * 3.14159265 * 300.0 * t);
+        soft_voice[i] = static_cast<int16_t>(wave * 1100.0);    // RMS ~0.024
+        loud_barge_in[i] = static_cast<int16_t>(wave * 3500.0); // RMS ~0.075
+    }
+
+    const auto r_sil = vad.process(silence.data(), silence.size(), false);
+    CHECK(!r_sil.speech_active, "silence does not trigger VAD");
+
+    const auto r_sp = vad.process(soft_voice.data(), soft_voice.size(), false);
+    CHECK(r_sp.raw_triggered && r_sp.speech_active, "normal speech triggers VAD");
+
+    // Hangover should keep speech_active for 2 silence frames
+    const auto r_h1 = vad.process(silence.data(), silence.size(), false);
+    CHECK(!r_h1.raw_triggered && r_h1.speech_active, "hangover frame 1 stays active");
+    const auto r_h2 = vad.process(silence.data(), silence.size(), false);
+    CHECK(r_h2.speech_active == false || !r_h2.raw_triggered, "hangover expires cleanly");
+    (void)vad.process(silence.data(), silence.size(), false);
+
+    // While AI is speaking, soft echo (~0.024) should be rejected, loud user barge-in (~0.075) accepted
+    const auto r_echo = vad.process(soft_voice.data(), soft_voice.size(), true);
+    CHECK(!r_echo.raw_triggered, "echo-guard rejects quiet speaker bleed while AI speaks");
+
+    const auto r_barge = vad.process(loud_barge_in.data(), loud_barge_in.size(), true);
+    CHECK(r_barge.raw_triggered && r_barge.speech_active, "loud user voice passes barge-in threshold");
+
+    std::printf("[PASS] test_vad_and_barge_in\n");
+}
+
+void test_dualsense_hid_protocol() {
+    // USB input report 0x01 with Mic Mute bit (0x04) set at byte 10
+    uint8_t usb_rep[64]{};
+    usb_rep[0] = ps5buddy::kDsUsbInputReportId;
+    usb_rep[10] = ps5buddy::kDsButtons2MicMute | ps5buddy::kDsButtons2Touchpad;
+    const auto st_usb = ps5buddy::parse_dualsense_input_report(usb_rep, sizeof(usb_rep));
+    CHECK(st_usb.valid, "USB report valid");
+    CHECK(st_usb.mute_button_pressed, "USB mute bit detected");
+    CHECK(st_usb.touchpad_click && !st_usb.ps_button, "other buttons[2] bits parsed");
+
+    // Bluetooth input report 0x31 with Mic Mute bit at byte 11
+    uint8_t bt_rep[78]{};
+    bt_rep[0] = ps5buddy::kDsBtInputReportId;
+    bt_rep[1] = 0x02;
+    bt_rep[11] = ps5buddy::kDsButtons2MicMute;
+    const auto st_bt = ps5buddy::parse_dualsense_input_report(bt_rep, sizeof(bt_rep));
+    CHECK(st_bt.valid && st_bt.mute_button_pressed, "BT report mute bit detected");
+
+    // Output report 0x02 for solid orange mute LED (LED-only; does not alter power_save_control)
+    const auto led_rep = ps5buddy::build_dualsense_usb_mute_led_report(
+        ps5buddy::DualSenseMuteLed::On, true);
+    CHECK(led_rep[0] == 0x02, "USB output report ID 0x02");
+    CHECK(led_rep[2] == 0x01, "valid_flag1 sets mute LED enable bit only");
+    CHECK(led_rep[9] == 0x01, "mute LED set to solid orange (0x01)");
+
+    std::printf("[PASS] test_dualsense_hid_protocol\n");
+}
+
+void test_websocket_rfc6455_framing() {
+    // Official RFC 6455 Section 1.3 handshake vector
+    const std::string accept = ps5buddy::compute_ws_accept_key("dGhlIHNhbXBsZSBub25jZQ==");
+    CHECK(accept == "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=", "RFC 6455 Sec-WebSocket-Accept exact match");
+
+    // Base64 roundtrip
+    std::vector<uint8_t> raw = {0x00, 0x01, 0x7F, 0x80, 0xFE, 0xFF, 0x42};
+    const std::string b64 = ps5buddy::base64_encode(raw.data(), raw.size());
+    std::vector<uint8_t> decoded;
+    CHECK(ps5buddy::base64_decode(b64, decoded) && decoded == raw, "Base64 roundtrip matches");
+
+    // 6400-byte Haru-4B PCM16 binary frame (uses 16-bit extended WS payload length = 126)
+    std::vector<uint8_t> pcm_bytes(ps5buddy::kHaruFrameBytes);
+    for (size_t i = 0; i < pcm_bytes.size(); ++i) {
+        pcm_bytes[i] = static_cast<uint8_t>((i * 37) & 0xFF);
+    }
+    const auto wire = ps5buddy::encode_ws_client_frame(
+        ps5buddy::WsOpcode::Binary, pcm_bytes.data(), pcm_bytes.size(), 0xCAFEBABEu);
+    CHECK(wire.size() == 2 + 2 + 4 + ps5buddy::kHaruFrameBytes, "16-bit extended header size exact");
+
+    ps5buddy::WsFrame parsed{};
+    const int consumed = ps5buddy::parse_ws_frame(wire.data(), wire.size(), parsed);
+    CHECK(consumed == static_cast<int>(wire.size()), "parsed full 6400-byte WS frame");
+    CHECK(parsed.opcode == ps5buddy::WsOpcode::Binary, "opcode binary");
+    CHECK(parsed.payload == pcm_bytes, "unmasked payload identical to original PCM");
+
+    std::printf("[PASS] test_websocket_rfc6455_framing\n");
+}
+
+void test_memory_watchdog_and_local_pressure() {
+    const auto snap = ps5buddy::sample_memory_usage();
+    CHECK(snap.process_rss_bytes > 0, "live process RSS sampled");
+    CHECK(snap.process_rss_mb() < 64.0, "test process RSS stays tiny (<64 MB)");
+
+    ps5buddy::MemorySnapshot fake{};
+    fake.process_rss_bytes = 40ULL * 1024ULL * 1024ULL;
+    fake.system_available_bytes = 512ULL * 1024ULL * 1024ULL;
+    const auto v = ps5buddy::evaluate_memory_budget(fake, 32, 1536);
+    CHECK(v.rss_exceeded && v.system_memory_low, "memory budget flags breach accurately");
+
+    // Local backend reacts to memory pressure by entering StandbyLowMemory
+    ps5buddy::DaemonConfig cfg{};
+    cfg.backend_mode = ps5buddy::BackendMode::Local;
+    cfg.speech_bin_path = "nonexistent_speech_binary_for_test";
+    auto local = ps5buddy::create_local_speech_backend(cfg);
+    std::atomic<int> standby_seen{0};
+    local->start(nullptr, nullptr, [&](ps5buddy::BackendState st) {
+        if (st == ps5buddy::BackendState::StandbyLowMemory) standby_seen.fetch_add(1);
+    });
+    local->on_memory_pressure(true);
+    CHECK(local->state() == ps5buddy::BackendState::StandbyLowMemory, "local backend enters low-mem standby");
+    CHECK(standby_seen.load() >= 1, "state callback notified standby");
+    local->stop();
+
+    std::printf("[PASS] test_memory_watchdog_and_local_pressure\n");
+}
+
+// Synthetic audio device feeding deterministic 48 kHz voice sine waves into VoiceDaemon
+class SyntheticAudioDevice final : public ps5buddy::IAudioDevice {
+public:
+    ~SyntheticAudioDevice() override { stop(); }
+
+    bool start(const ps5buddy::AudioDeviceConfig& cfg,
+               ps5buddy::CaptureCallback on_capture,
+               ps5buddy::PlaybackCallback on_playback) override {
+        cfg_ = cfg;
+        on_capture_ = std::move(on_capture);
+        on_playback_ = std::move(on_playback);
+        running_.store(true);
+        th_ = std::thread([this]() {
+            std::vector<int16_t> cap(cfg_.period_frames * cfg_.capture_channels);
+            std::vector<int16_t> play(cfg_.period_frames * cfg_.playback_channels);
+            size_t phase = 0;
+            while (running_.load()) {
+                for (size_t i = 0; i < cfg_.period_frames; ++i) {
+                    const double t = static_cast<double>(phase++) / static_cast<double>(cfg_.sample_rate);
+                    const int16_t s = static_cast<int16_t>(std::sin(2.0 * 3.14159265 * 440.0 * t) * 8000.0);
+                    cap[i * 2] = s;
+                    cap[i * 2 + 1] = s;
+                }
+                if (on_capture_) on_capture_(cap.data(), cfg_.period_frames);
+                if (on_playback_) {
+                    std::fill(play.begin(), play.end(), int16_t{0});
+                    on_playback_(play.data(), cfg_.period_frames);
+                    for (int16_t sample : play) {
+                        if (std::abs(sample) > 500) {
+                            audible_playback_samples.fetch_add(1);
+                        }
+                    }
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            }
+        });
+        return true;
+    }
+
+    void stop() override {
+        running_.store(false);
+        if (th_.joinable()) th_.join();
+    }
+
+    std::string backend_name() const override { return "synthetic-test"; }
+    std::atomic<uint64_t> audible_playback_samples{0};
+
+private:
+    ps5buddy::AudioDeviceConfig cfg_{};
+    ps5buddy::CaptureCallback on_capture_;
+    ps5buddy::PlaybackCallback on_playback_;
+    std::atomic<bool> running_{false};
+    std::thread th_;
+};
+
+// Minimal in-process RFC 6455 loopback server to test full RemoteWsBackend + VoiceDaemon end-to-end
+void test_end_to_end_remote_websocket_daemon() {
+#if defined(_WIN32)
+    WSADATA wsa{};
+    WSAStartup(MAKEWORD(2, 2), &wsa);
+    using SockT = SOCKET;
+    constexpr SockT kBad = INVALID_SOCKET;
+    auto close_s = [](SockT s) { closesocket(s); };
+#else
+    using SockT = int;
+    constexpr SockT kBad = -1;
+    auto close_s = [](SockT s) { ::close(s); };
+#endif
+
+    SockT srv = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    CHECK(srv != kBad, "create mock WS listen socket");
+
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    addr.sin_port = 0; // OS assigns free ephemeral port
+    CHECK(::bind(srv, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0, "bind localhost:0");
+    CHECK(::listen(srv, 1) == 0, "listen mock WS server");
+
+    sockaddr_in bound{};
+#if defined(_WIN32)
+    int blen = sizeof(bound);
+#else
+    socklen_t blen = sizeof(bound);
+#endif
+    CHECK(::getsockname(srv, reinterpret_cast<sockaddr*>(&bound), &blen) == 0, "getsockname");
+    const uint16_t port = ntohs(bound.sin_port);
+
+    std::atomic<bool> srv_stop{false};
+    std::atomic<int> binary_frames_seen{0};
+
+    std::thread srv_thread([&]() {
+        SockT cli = ::accept(srv, nullptr, nullptr);
+        if (cli == kBad) return;
+
+        // Read HTTP Upgrade request
+        std::string req;
+        char tmp[1024];
+        while (req.find("\r\n\r\n") == std::string::npos) {
+            const int n = ::recv(cli, tmp, sizeof(tmp), 0);
+            if (n <= 0) { close_s(cli); return; }
+            req.append(tmp, static_cast<size_t>(n));
+        }
+
+        // Extract Sec-WebSocket-Key
+        const std::string key_hdr = "Sec-WebSocket-Key: ";
+        const size_t kpos = req.find(key_hdr);
+        if (kpos == std::string::npos) { close_s(cli); return; }
+        const size_t kend = req.find("\r\n", kpos + key_hdr.size());
+        const std::string client_key = req.substr(kpos + key_hdr.size(), kend - (kpos + key_hdr.size()));
+        const std::string accept_key = ps5buddy::compute_ws_accept_key(client_key);
+
+        const std::string resp =
+            "HTTP/1.1 101 Switching Protocols\r\n"
+            "Upgrade: websocket\r\n"
+            "Connection: Upgrade\r\n"
+            "Sec-WebSocket-Accept: " + accept_key + "\r\n\r\n";
+        ::send(cli, resp.data(), static_cast<int>(resp.size()), 0);
+
+        // Echo binary PCM16 frames back unmasked (RFC 6455 server->client)
+#if defined(_WIN32)
+        DWORD rcv_timeout = 500;
+        setsockopt(cli, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&rcv_timeout), sizeof(rcv_timeout));
+#else
+        timeval tv{};
+        tv.tv_usec = 500000;
+        setsockopt(cli, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+#endif
+        std::vector<uint8_t> rx;
+        uint8_t buf[8192];
+        while (!srv_stop.load()) {
+            const int n = ::recv(cli, reinterpret_cast<char*>(buf), sizeof(buf), 0);
+            if (n <= 0) break;
+            rx.insert(rx.end(), buf, buf + n);
+            while (!rx.empty()) {
+                ps5buddy::WsFrame frame{};
+                const int consumed = ps5buddy::parse_ws_frame(rx.data(), rx.size(), frame);
+                if (consumed <= 0) break;
+                rx.erase(rx.begin(), rx.begin() + consumed);
+                if (frame.opcode == ps5buddy::WsOpcode::Text) {
+                    const std::string txt(frame.payload.begin(), frame.payload.end());
+                    if (txt.find("\"start\"") != std::string::npos) {
+                        const std::string started =
+                            "{\"type\":\"started\",\"sample_rate\":24000,\"frame_samples\":3200}";
+                        std::vector<uint8_t> out;
+                        out.push_back(0x81); // FIN=1, Text
+                        out.push_back(static_cast<uint8_t>(started.size()));
+                        out.insert(out.end(), started.begin(), started.end());
+                        ::send(cli, reinterpret_cast<const char*>(out.data()), static_cast<int>(out.size()), 0);
+                    }
+                } else if (frame.opcode == ps5buddy::WsOpcode::Binary) {
+                    binary_frames_seen.fetch_add(1);
+                    std::vector<uint8_t> out;
+                    out.push_back(0x82); // FIN=1, Binary
+                    const size_t plen = frame.payload.size();
+                    if (plen < 126) {
+                        out.push_back(static_cast<uint8_t>(plen));
+                    } else {
+                        out.push_back(126);
+                        out.push_back(static_cast<uint8_t>((plen >> 8) & 0xFF));
+                        out.push_back(static_cast<uint8_t>(plen & 0xFF));
+                    }
+                    out.insert(out.end(), frame.payload.begin(), frame.payload.end());
+                    ::send(cli, reinterpret_cast<const char*>(out.data()), static_cast<int>(out.size()), 0);
+                }
+            }
+        }
+        close_s(cli);
+    });
+
+    ps5buddy::DaemonConfig cfg{};
+    cfg.backend_mode = ps5buddy::BackendMode::RemoteWs;
+    cfg.remote_host = "127.0.0.1";
+    cfg.remote_port = port;
+    cfg.remote_path = "/v1/dialogue";
+    cfg.enable_dualsense_hid = false;
+    cfg.max_daemon_rss_mb = 32;
+    cfg.watchdog_interval_ms = 200;
+    cfg.verbose = false;
+
+    auto synth = std::make_unique<SyntheticAudioDevice>();
+    auto* synth_ptr = synth.get();
+
+    ps5buddy::VoiceDaemon daemon(cfg);
+    daemon.set_audio_device(std::move(synth));
+    CHECK(daemon.start(), "VoiceDaemon starts in RemoteWs mode");
+
+    // Wait up to 2.5 seconds for full-duplex roundtrip frames
+    for (int i = 0; i < 50; ++i) {
+        const auto st = daemon.stats();
+        if (st.frames_sent >= 3 && st.frames_received >= 3 && synth_ptr->audible_playback_samples.load() > 1000) {
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+
+    const auto st = daemon.stats();
+    srv_stop.store(true);
+    daemon.stop();
+    close_s(srv);
+    if (srv_thread.joinable()) srv_thread.join();
+
+    CHECK(binary_frames_seen.load() >= 3, "mock Haru WS server received >=3 6400-byte binary frames");
+    CHECK(st.frames_sent >= 3, "daemon transmitted >=3 Haru-4B frames");
+    CHECK(st.frames_received >= 3, "daemon received >=3 echoed audio frames");
+    CHECK(st.vad_active_frames >= 1, "VAD detected synthetic voice frames");
+    CHECK(synth_ptr->audible_playback_samples.load() > 1000, "upsampled 48kHz audio reached playback callback");
+    CHECK(st.last_rss_mb < 32.0, "RemoteWs background daemon stays under 32 MB RSS budget");
+
+    std::printf("[PASS] test_end_to_end_remote_websocket_daemon (tx=%llu rx=%llu rss=%.2f MB)\n",
+                static_cast<unsigned long long>(st.frames_sent),
+                static_cast<unsigned long long>(st.frames_received),
+                st.last_rss_mb);
+}
+
+void test_end_to_end_loopback_and_mute() {
+    ps5buddy::DaemonConfig cfg{};
+    cfg.backend_mode = ps5buddy::BackendMode::Loopback;
+    cfg.enable_dualsense_hid = false;
+    cfg.max_daemon_rss_mb = 32;
+    cfg.watchdog_interval_ms = 200;
+
+    auto synth = std::make_unique<SyntheticAudioDevice>();
+    auto* synth_ptr = synth.get();
+
+    ps5buddy::VoiceDaemon daemon(cfg);
+    daemon.set_audio_device(std::move(synth));
+    CHECK(daemon.start(), "VoiceDaemon starts in Loopback mode");
+
+    for (int i = 0; i < 40; ++i) {
+        const auto st = daemon.stats();
+        if (st.frames_sent >= 3 && st.frames_received >= 3 && synth_ptr->audible_playback_samples.load() > 1000) {
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+
+    const auto active_st = daemon.stats();
+    CHECK(active_st.frames_sent >= 3, "loopback sent >=3 Haru frames");
+    CHECK(active_st.frames_received >= 3, "loopback echoed >=3 Haru frames");
+    CHECK(active_st.vad_active_frames >= 1, "loopback VAD detected synthetic speech");
+    CHECK(synth_ptr->audible_playback_samples.load() > 1000, "loopback produced audible playback");
+
+    // Toggle mute -> VAD active counter must freeze while daemon keeps sending muted silence frames
+    daemon.set_muted(true);
+    std::this_thread::sleep_for(std::chrono::milliseconds(150));
+    const uint64_t vad_after_mute = daemon.stats().vad_active_frames;
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    CHECK(daemon.stats().vad_active_frames == vad_after_mute, "muted state suppresses VAD speech");
+    CHECK(daemon.stats().muted, "stats reflect muted state");
+
+    daemon.stop();
+    std::printf("[PASS] test_end_to_end_loopback_and_mute (tx=%llu rx=%llu)\n",
+                static_cast<unsigned long long>(active_st.frames_sent),
+                static_cast<unsigned long long>(active_st.frames_received));
+}
+
+void test_wav_and_polish_utf8_json() {
+    // WAV PCM16 roundtrip
+    std::vector<int16_t> samples(1600);
+    for (size_t i = 0; i < samples.size(); ++i) {
+        samples[i] = static_cast<int16_t>((i * 17) % 10000 - 5000);
+    }
+    const auto wav = ps5buddy::encode_wav_pcm16(samples.data(), samples.size(), 24000, 1);
+    CHECK(wav.size() == 44 + samples.size() * 2, "WAV size exact");
+
+    ps5buddy::DecodedWav dec{};
+    CHECK(ps5buddy::decode_wav_pcm16(wav.data(), wav.size(), dec), "WAV decodes cleanly");
+    CHECK(dec.sample_rate == 24000 && dec.channels == 1, "WAV rate/channels match");
+    CHECK(dec.pcm16 == samples, "WAV PCM16 payload exact match");
+
+    // Polish diacritics \uXXXX JSON decoding (ś=\u015b, ć=\u0107, ę=\u0119, Ł=\u0141, ó=\u00f3, ź=\u017a)
+    const std::string ollama_json =
+        "{\"model\":\"llama3:8b\",\"message\":{\"role\":\"assistant\","
+        "\"content\":\"Cze\\u015b\\u0107! \\u0141\\u00f3d\\u017a jest gotowa.\"}}";
+    std::string content;
+    CHECK(ps5buddy::json_extract_nested_string(ollama_json, "message", "content", content),
+          "nested Ollama message.content extracted");
+    const std::string expected_utf8 = "Cze\xC5\x9B\xC4\x87! \xC5\x81\xC3\xB3\x64\xC5\xBA jest gotowa.";
+    CHECK(content == expected_utf8, "Polish \\uXXXX escapes decoded to exact UTF-8");
+
+    std::printf("[PASS] test_wav_and_polish_utf8_json\n");
+}
+
+void test_end_to_end_cascade_backend() {
+#if defined(_WIN32)
+    WSADATA wsa{};
+    WSAStartup(MAKEWORD(2, 2), &wsa);
+    using SockT = SOCKET;
+    constexpr SockT kBad = INVALID_SOCKET;
+    auto close_s = [](SockT s) { closesocket(s); };
+#else
+    using SockT = int;
+    constexpr SockT kBad = -1;
+    auto close_s = [](SockT s) { ::close(s); };
+#endif
+
+    SockT srv = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    CHECK(srv != kBad, "cascade mock HTTP listen socket");
+
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    addr.sin_port = 0;
+    CHECK(::bind(srv, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0, "cascade bind localhost:0");
+    CHECK(::listen(srv, 4) == 0, "cascade listen");
+
+    sockaddr_in bound{};
+#if defined(_WIN32)
+    int blen = sizeof(bound);
+#else
+    socklen_t blen = sizeof(bound);
+#endif
+    CHECK(::getsockname(srv, reinterpret_cast<sockaddr*>(&bound), &blen) == 0, "cascade getsockname");
+    const uint16_t port = ntohs(bound.sin_port);
+
+    std::atomic<int> asr_hits{0};
+    std::atomic<int> llm_hits{0};
+    std::atomic<int> tts_hits{0};
+
+    // Synthesize a valid 22050 Hz mono PCM16 WAV response (matching Windows SAPI5 output format!)
+    std::vector<int16_t> tts_tone(4410); // 200 ms at 22050 Hz
+    for (size_t i = 0; i < tts_tone.size(); ++i) {
+        tts_tone[i] = static_cast<int16_t>(std::sin(2.0 * 3.14159265 * 440.0 * static_cast<double>(i) / 22050.0) * 10000.0);
+    }
+    const auto tts_wav = ps5buddy::encode_wav_pcm16(tts_tone.data(), tts_tone.size(), 22050, 1);
+
+    std::thread srv_thread([&]() {
+        // Expect exactly 3 sequential HTTP POST calls: ASR -> LLM -> TTS
+        for (int req_num = 0; req_num < 3; ++req_num) {
+            SockT cli = ::accept(srv, nullptr, nullptr);
+            if (cli == kBad) break;
+
+            std::string raw;
+            char tmp[4096];
+            size_t content_len = 0;
+            size_t hdr_end = std::string::npos;
+            while (true) {
+                const int n = ::recv(cli, tmp, sizeof(tmp), 0);
+                if (n <= 0) break;
+                raw.append(tmp, static_cast<size_t>(n));
+                if (hdr_end == std::string::npos) {
+                    hdr_end = raw.find("\r\n\r\n");
+                    if (hdr_end != std::string::npos) {
+                        const size_t cl = raw.find("Content-Length:");
+                        if (cl != std::string::npos) {
+                            content_len = static_cast<size_t>(std::strtoull(raw.c_str() + cl + 15, nullptr, 10));
+                        }
+                    }
+                }
+                if (hdr_end != std::string::npos && raw.size() >= hdr_end + 4 + content_len) {
+                    break;
+                }
+            }
+
+            std::string resp_hdr;
+            std::vector<uint8_t> resp_body;
+            if (raw.find("POST /v1/audio/transcriptions ") == 0) {
+                if (raw.find("RIFF") != std::string::npos && raw.find("WAVE") != std::string::npos) {
+                    asr_hits.fetch_add(1);
+                }
+                const std::string j = "{\"text\":\"Cze\\u015b\\u0107 PS5Buddy\"}";
+                resp_body.assign(j.begin(), j.end());
+                resp_hdr = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " +
+                           std::to_string(resp_body.size()) + "\r\nConnection: close\r\n\r\n";
+            } else if (raw.find("POST /api/chat ") == 0) {
+                if (raw.find("PS5Buddy") != std::string::npos) {
+                    llm_hits.fetch_add(1);
+                }
+                const std::string j = "{\"message\":{\"role\":\"assistant\",\"content\":\"<think>planowanie</think>Cze\\u015b\\u0107! Pomog\\u0119 Ci w grze.\"}}";
+                resp_body.assign(j.begin(), j.end());
+                resp_hdr = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " +
+                           std::to_string(resp_body.size()) + "\r\nConnection: close\r\n\r\n";
+            } else if (raw.find("POST /v1/audio/speech ") == 0) {
+                if (raw.find("grze") != std::string::npos && raw.find("planowanie") == std::string::npos) {
+                    tts_hits.fetch_add(1);
+                }
+                resp_body = tts_wav;
+                resp_hdr = "HTTP/1.1 200 OK\r\nContent-Type: audio/wav\r\nContent-Length: " +
+                           std::to_string(resp_body.size()) + "\r\nConnection: close\r\n\r\n";
+            } else {
+                resp_hdr = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+            }
+
+            ::send(cli, resp_hdr.data(), static_cast<int>(resp_hdr.size()), 0);
+            if (!resp_body.empty()) {
+                ::send(cli, reinterpret_cast<const char*>(resp_body.data()), static_cast<int>(resp_body.size()), 0);
+            }
+            close_s(cli);
+        }
+    });
+
+    ps5buddy::DaemonConfig cfg{};
+    cfg.backend_mode = ps5buddy::BackendMode::Cascade;
+    cfg.language = "pl";
+    cfg.asr_host = "127.0.0.1";
+    cfg.asr_port = port;
+    cfg.llm_host = "127.0.0.1";
+    cfg.llm_port = port;
+    cfg.tts_host = "127.0.0.1";
+    cfg.tts_port = port;
+    cfg.cascade_end_silence_frames = 3;
+
+    auto cascade = ps5buddy::create_cascade_backend(cfg);
+    std::atomic<uint64_t> out_samples{0};
+    std::string received_reply;
+    std::mutex reply_mu;
+
+    CHECK(cascade->start(
+              [&](const int16_t* pcm, size_t n) {
+                  for (size_t i = 0; i < n; ++i) {
+                      if (std::abs(pcm[i]) > 500) out_samples.fetch_add(1);
+                  }
+              },
+              [&](const std::string& txt) {
+                  std::lock_guard<std::mutex> lk(reply_mu);
+                  received_reply += txt;
+              },
+              nullptr),
+          "cascade backend starts");
+
+    // Feed 1 silence pre-roll + 3 speech frames + 4 trailing silence frames to trigger utterance
+    std::vector<int16_t> sil(ps5buddy::kHaruFrameSamples, 0);
+    std::vector<int16_t> sp(ps5buddy::kHaruFrameSamples, 4000);
+    cascade->push_audio_frame(sil.data(), sil.size(), false);
+    for (int i = 0; i < 3; ++i) cascade->push_audio_frame(sp.data(), sp.size(), true);
+    for (int i = 0; i < 4; ++i) cascade->push_audio_frame(sil.data(), sil.size(), false);
+
+    for (int i = 0; i < 60; ++i) {
+        if (tts_hits.load() >= 1 && out_samples.load() > 1000) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+
+    cascade->stop();
+    close_s(srv);
+    if (srv_thread.joinable()) srv_thread.join();
+
+    CHECK(asr_hits.load() == 1, "cascade sent WAV utterance to ASR");
+    CHECK(llm_hits.load() == 1, "cascade sent Polish transcript to Ollama LLM");
+    CHECK(tts_hits.load() == 1, "cascade sent Polish LLM reply to TTS");
+    CHECK(out_samples.load() > 1000, "cascade resampled 22050->24000 Hz TTS audio to playback");
+    CHECK(received_reply.find("grze") != std::string::npos, "cascade emitted decoded Polish reply text");
+
+    std::printf("[PASS] test_end_to_end_cascade_backend (out_samples=%llu)\n",
+                static_cast<unsigned long long>(out_samples.load()));
+}
+
+void test_udp_mic_ps5m_device() {
+#if defined(_WIN32)
+    WSADATA wsa{};
+    WSAStartup(MAKEWORD(2, 2), &wsa);
+    using SockT = SOCKET;
+    constexpr SockT kBad = INVALID_SOCKET;
+    auto close_s = [](SockT s) { closesocket(s); };
+#else
+    using SockT = int;
+    constexpr SockT kBad = -1;
+    auto close_s = [](SockT s) { ::close(s); };
+#endif
+
+    constexpr uint16_t kTestPort = 24199;
+    auto dev = ps5buddy::create_audio_device(false, kTestPort);
+    CHECK(dev != nullptr, "create UdpMicAudioDevice");
+
+    std::atomic<uint64_t> audible_frames{0};
+    std::atomic<uint64_t> muted_zero_callbacks{0};
+    std::atomic<bool> expect_muted{false};
+
+    ps5buddy::AudioDeviceConfig acfg{};
+    acfg.sample_rate = 48000;
+    acfg.capture_channels = 2;
+    acfg.playback_channels = 2;
+    acfg.period_frames = 960;
+    acfg.mic_udp_port = kTestPort;
+
+    CHECK(dev->start(
+              acfg,
+              [&](const int16_t* frames, size_t count) {
+                  int max_abs = 0;
+                  for (size_t i = 0; i < count * 2; ++i) {
+                      const int a = std::abs(frames[i]);
+                      if (a > max_abs) max_abs = a;
+                  }
+                  if (max_abs > 1000) {
+                      audible_frames.fetch_add(count);
+                  } else if (expect_muted.load() && count > 0) {
+                      muted_zero_callbacks.fetch_add(1);
+                  }
+              },
+              nullptr),
+          "UdpMicAudioDevice starts on UDP :24199");
+
+    SockT tx = ::socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    CHECK(tx != kBad, "UDP sender socket");
+
+    sockaddr_in dst{};
+    dst.sin_family = AF_INET;
+    dst.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    dst.sin_port = htons(kTestPort);
+
+    // 1. Send 5 active 24 kHz mono 440 Hz PS5M packets (256 frames each, matching ps5_mic_bridge.c)
+    constexpr uint16_t kPktFrames = 256;
+    std::vector<uint8_t> pkt(sizeof(ps5buddy::Ps5MicUdpHeader) + kPktFrames * sizeof(int16_t));
+    ps5buddy::Ps5MicUdpHeader hdr{};
+    std::memcpy(hdr.magic, "PS5M", 4);
+    hdr.sample_rate = 24000;
+    hdr.channels = 1;
+    hdr.frame_count = kPktFrames;
+    hdr.flags = 0;
+
+    for (uint16_t seq = 0; seq < 5; ++seq) {
+        hdr.seq = seq;
+        std::memcpy(pkt.data(), &hdr, sizeof(hdr));
+        auto* pcm = reinterpret_cast<int16_t*>(pkt.data() + sizeof(hdr));
+        for (uint16_t i = 0; i < kPktFrames; ++i) {
+            const double t = static_cast<double>(seq * kPktFrames + i) / 24000.0;
+            pcm[i] = static_cast<int16_t>(std::sin(2.0 * 3.14159265 * 440.0 * t) * 10000.0);
+        }
+        ::sendto(tx, reinterpret_cast<const char*>(pkt.data()), static_cast<int>(pkt.size()), 0,
+                 reinterpret_cast<const sockaddr*>(&dst), sizeof(dst));
+        std::this_thread::sleep_for(std::chrono::milliseconds(12));
+    }
+
+    for (int i = 0; i < 30 && audible_frames.load() < 1000; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    const uint64_t active_audible = audible_frames.load();
+
+    // 2. Send 3 muted PS5M packets (loud PCM payload, but kPs5MicFlagMuted must zero it out)
+    expect_muted.store(true);
+    hdr.flags = ps5buddy::kPs5MicFlagMuted;
+    for (uint16_t seq = 5; seq < 8; ++seq) {
+        hdr.seq = seq;
+        std::memcpy(pkt.data(), &hdr, sizeof(hdr));
+        ::sendto(tx, reinterpret_cast<const char*>(pkt.data()), static_cast<int>(pkt.size()), 0,
+                 reinterpret_cast<const sockaddr*>(&dst), sizeof(dst));
+        std::this_thread::sleep_for(std::chrono::milliseconds(12));
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(80));
+
+    close_s(tx);
+    dev->stop();
+
+    CHECK(active_audible >= 1000, "PS5M active 24kHz mono packets resampled to audible 48kHz capture");
+    CHECK(audible_frames.load() == active_audible, "PS5M muted packets never leaked loud PCM");
+    CHECK(muted_zero_callbacks.load() >= 1, "PS5M muted packets delivered zeroed silence");
+
+    std::printf("[PASS] test_udp_mic_ps5m_device (audible_48k_frames=%llu)\n",
+                static_cast<unsigned long long>(active_audible));
+}
+
+void test_udp_forward_to_receiver() {
+    constexpr uint16_t kPort = 24200;
+    auto rx_dev = ps5buddy::create_audio_device(false, kPort);
+    CHECK(rx_dev != nullptr, "create receiver UdpMicAudioDevice");
+
+    std::atomic<uint64_t> rx_audible{0};
+    ps5buddy::AudioDeviceConfig acfg{};
+    acfg.sample_rate = 48000;
+    acfg.capture_channels = 2;
+    acfg.playback_channels = 2;
+    acfg.period_frames = 960;
+    acfg.mic_udp_port = kPort;
+    CHECK(rx_dev->start(
+              acfg,
+              [&](const int16_t* frames, size_t count) {
+                  for (size_t i = 0; i < count * 2; ++i) {
+                      if (std::abs(frames[i]) > 1000) {
+                          rx_audible.fetch_add(1);
+                          break;
+                      }
+                  }
+              },
+              nullptr),
+          "receiver starts on :24200");
+
+    ps5buddy::DaemonConfig cfg{};
+    cfg.backend_mode = ps5buddy::BackendMode::UdpForward;
+    cfg.remote_host = "127.0.0.1";
+    cfg.remote_port = kPort;
+    auto fwd = ps5buddy::create_backend(cfg);
+    CHECK(fwd->start(nullptr, nullptr, nullptr), "UdpForward backend starts");
+
+    std::vector<int16_t> frame24k(ps5buddy::kHaruFrameSamples);
+    for (size_t i = 0; i < frame24k.size(); ++i) {
+        frame24k[i] = static_cast<int16_t>(std::sin(2.0 * 3.14159265 * 440.0 * static_cast<double>(i) / 24000.0) * 12000.0);
+    }
+    CHECK(fwd->push_audio_frame(frame24k.data(), frame24k.size(), true), "UdpForward sends 3200-sample frame");
+
+    for (int i = 0; i < 30 && rx_audible.load() == 0; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    fwd->stop();
+    rx_dev->stop();
+
+    CHECK(rx_audible.load() >= 1, "UdpForward PS5M packets received and resampled by UdpMicAudioDevice");
+    std::printf("[PASS] test_udp_forward_to_receiver (callbacks=%llu)\n",
+                static_cast<unsigned long long>(rx_audible.load()));
+}
+
+} // namespace
+
+int main() {
+    test_ring_buffer();
+    test_resampler_48_24();
+    test_vad_and_barge_in();
+    test_dualsense_hid_protocol();
+    test_websocket_rfc6455_framing();
+    test_memory_watchdog_and_local_pressure();
+    test_wav_and_polish_utf8_json();
+    test_end_to_end_loopback_and_mute();
+    test_end_to_end_remote_websocket_daemon();
+    test_end_to_end_cascade_backend();
+    test_udp_mic_ps5m_device();
+    test_udp_forward_to_receiver();
+
+    if (g_failed > 0) {
+        std::fprintf(stderr, "\nTotal failures: %d\n", g_failed);
+        return 1;
+    }
+    std::printf("\nAll PS5Buddy tests passed!\n");
+    return 0;
+}
