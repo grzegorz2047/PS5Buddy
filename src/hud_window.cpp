@@ -1,4 +1,5 @@
 #include "ps5buddy/hud_window.hpp"
+#include "ps5buddy/i18n.hpp"
 #include "ps5buddy/qr_code.hpp"
 
 #include <algorithm>
@@ -29,14 +30,14 @@ std::wstring utf8_to_wide(const std::string& s) {
     return out;
 }
 
-const wchar_t* state_label(BackendState st) {
+const char* state_label_utf8(BackendState st, const HudStrings& tr) {
     switch (st) {
-        case BackendState::Disconnected:     return L"DISCONNECTED";
-        case BackendState::Connecting:       return L"LOADING MODEL...";
-        case BackendState::Ready:            return L"READY (LIVE)";
-        case BackendState::StandbyLowMemory: return L"STANDBY (LOW RAM)";
+        case BackendState::Disconnected:     return tr.state_disconnected;
+        case BackendState::Connecting:       return tr.state_loading;
+        case BackendState::Ready:            return tr.state_ready;
+        case BackendState::StandbyLowMemory: return tr.state_standby;
     }
-    return L"UNKNOWN";
+    return tr.state_unknown;
 }
 
 COLORREF state_color(BackendState st) {
@@ -97,7 +98,8 @@ struct HudWindow::Impl {
     std::deque<std::string> lines;
     std::string active_speaker;
     std::string active_line;
-    std::string status_line = "Waiting for model...";
+    std::string ui_lang = detect_console_language().code;
+    std::string status_line = hud_strings_for(ui_lang).waiting_model;
     uint64_t last_token_tick_ms = 0;
 
     bool fullscreen = false;
@@ -166,13 +168,16 @@ struct HudWindow::Impl {
         std::vector<std::string> recent;
         std::string cur_line;
         std::string status_msg;
+        std::string lang_snap;
         {
             std::lock_guard<std::mutex> lk(mu);
             s = snap;
             recent.assign(lines.begin(), lines.end());
             cur_line = active_line;
             status_msg = status_line;
+            lang_snap = ui_lang;
         }
+        const HudStrings& tr = hud_strings_for(lang_snap);
         if (!cur_line.empty()) {
             recent.push_back(cur_line);
         }
@@ -187,7 +192,7 @@ struct HudWindow::Impl {
         SetTextColor(dc, RGB(240, 246, 255));
         RECT title_r = {hdr.left + 24, hdr.top + 14, hdr.right - 360, hdr.bottom - 14};
         const std::wstring wtitle = utf8_to_wide(
-            s.model_label.empty() ? "PS5Buddy · Haru-4B (PS5 RADV Vulkan)" : ("PS5Buddy · " + s.model_label));
+            s.model_label.empty() ? "PS5Buddy \xC2\xB7 Haru-4B (PS5 RADV Vulkan)" : ("PS5Buddy \xC2\xB7 " + s.model_label));
         DrawTextW(dc, wtitle.c_str(), -1, &title_r, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
         // Status pill on top-right
@@ -196,8 +201,8 @@ struct HudWindow::Impl {
         fill_rounded_panel(dc, pill, RGB(16, 22, 34), scol, 24);
         SelectObject(dc, font_badge);
         SetTextColor(dc, scol);
-        DrawTextW(dc, s.phone_call_active ? L"PHONE CALL LIVE" : state_label(s.state),
-                  -1, &pill, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        const std::wstring wstate = utf8_to_wide(s.phone_call_active ? tr.phone_call_live : state_label_utf8(s.state, tr));
+        DrawTextW(dc, wstate.c_str(), -1, &pill, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
         // 2. Audio Meters row (MIC IN | HARU-4B OUT)
         const int meters_top = hdr.bottom + 20;
@@ -206,21 +211,21 @@ struct HudWindow::Impl {
         RECT mic_r = {pad, meters_top, pad + half_w, meters_top + meters_h};
         RECT ai_r = {pad + half_w + 20, meters_top, w - pad, meters_top + meters_h};
 
-        wchar_t mic_badge[64];
-        std::swprintf(mic_badge, 64, L"%ls  (%.3f)",
-                      s.muted ? L"MUTED" : (s.mic_voice ? L"VOICE" : L"IDLE"), s.mic_rms);
+        const std::wstring wmic_state = utf8_to_wide(s.muted ? tr.mic_muted : (s.mic_voice ? tr.mic_voice : tr.mic_idle));
+        wchar_t mic_badge[96];
+        std::swprintf(mic_badge, 96, L"%ls  (%.3f)", wmic_state.c_str(), s.mic_rms);
+        const std::wstring wmic_lbl = utf8_to_wide(s.phone_call_active ? tr.mic_label_phone : tr.mic_label_udp);
         draw_meter(dc, mic_r, s.muted ? 0.0f : s.mic_rms,
                    s.muted ? RGB(231, 76, 60) : (s.mic_voice ? RGB(46, 204, 113) : RGB(52, 152, 219)),
-                   font_badge,
-                   s.phone_call_active ? L"PHONE CALL MIC (BROWSER)" : L"MIC INPUT (UDP :24001)",
-                   mic_badge);
+                   font_badge, wmic_lbl.c_str(), mic_badge);
 
-        wchar_t ai_badge[64];
-        std::swprintf(ai_badge, 64, L"%ls  (%.3f)",
-                      s.ai_speaking ? L"SPEAKING" : L"LISTENING", s.ai_rms);
+        const std::wstring wai_state = utf8_to_wide(s.ai_speaking ? tr.ai_speaking : tr.ai_listening);
+        wchar_t ai_badge[96];
+        std::swprintf(ai_badge, 96, L"%ls  (%.3f)", wai_state.c_str(), s.ai_rms);
+        const std::wstring wai_lbl = utf8_to_wide(tr.ai_output_label);
         draw_meter(dc, ai_r, s.ai_rms,
                    s.ai_speaking ? RGB(155, 89, 182) : RGB(80, 110, 160),
-                   font_badge, L"HARU-4B OUTPUT (PS5 AudioOut)", ai_badge);
+                   font_badge, wai_lbl.c_str(), ai_badge);
 
         // 3. Large Live Transcript Panel (+ right-side Phone Setup QR Card when web call server is enabled)
         const int footer_h = 56;
@@ -236,7 +241,8 @@ struct HudWindow::Impl {
         RECT trans_hdr = {trans_r.left + 24, trans_r.top + 14, trans_r.right - 24, trans_r.top + 50};
         SelectObject(dc, font_badge);
         SetTextColor(dc, RGB(126, 178, 255));
-        DrawTextW(dc, L"LIVE TRANSCRIPTION", -1, &trans_hdr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        const std::wstring wtrans_hdr = utf8_to_wide(tr.live_transcription);
+        DrawTextW(dc, wtrans_hdr.c_str(), -1, &trans_hdr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
         RECT text_box = {trans_r.left + 28, trans_r.top + 58, trans_r.right - 28, trans_r.bottom - 20};
         SelectObject(dc, font_transcript);
@@ -300,8 +306,8 @@ struct HudWindow::Impl {
             RECT qr_hdr = {qr_card.left + 20, qr_card.top + 16, qr_card.right - 20, qr_card.top + 52};
             SelectObject(dc, font_badge);
             SetTextColor(dc, s.phone_call_active ? RGB(96, 245, 175) : RGB(147, 197, 253));
-            DrawTextW(dc, s.phone_call_active ? L"TELEFON PO\u0141\u0104CZONY" : L"ZADZWO\u0143 Z TELEFONU",
-                      -1, &qr_hdr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            const std::wstring wqr_hdr = utf8_to_wide(s.phone_call_active ? tr.qr_phone_connected : tr.qr_call_from_phone);
+            DrawTextW(dc, wqr_hdr.c_str(), -1, &qr_hdr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
             const int card_inner_w = (qr_card.right - qr_card.left) - 44;
             const int card_avail_h = (qr_card.bottom - qr_card.top) - 270;
@@ -342,11 +348,8 @@ struct HudWindow::Impl {
             RECT steps_r = {qr_card.left + 24, url_r.bottom + 12, qr_card.right - 24, qr_card.bottom - 60};
             SelectObject(dc, font_qr_step);
             SetTextColor(dc, RGB(215, 226, 242));
-            DrawTextW(dc,
-                      L"1. Zeskanuj QR aparatem telefonu\n"
-                      L"2. Zatwierd\u017a profil (tylko raz)\n"
-                      L"3. Kliknij Zadzwo\u0144 i rozmawiaj!",
-                      -1, &steps_r, DT_LEFT | DT_TOP | DT_WORDBREAK);
+            const std::wstring wsteps = utf8_to_wide(tr.qr_steps);
+            DrawTextW(dc, wsteps.c_str(), -1, &steps_r, DT_LEFT | DT_TOP | DT_WORDBREAK);
 
             // Bottom status strip inside QR card
             RECT qr_stat = {qr_card.left + 20, qr_card.bottom - 52, qr_card.right - 20, qr_card.bottom - 16};
@@ -355,7 +358,7 @@ struct HudWindow::Impl {
             SetTextColor(dc, s.phone_call_active ? RGB(96, 245, 175) : RGB(165, 185, 215));
             const std::wstring stat_txt = s.phone_call_active
                 ? utf8_to_wide("LIVE: " + s.phone_peer)
-                : L"Ta sama sie\u0107 Wi-Fi \u00b7 Gotowy";
+                : utf8_to_wide(tr.qr_wifi_ready);
             DrawTextW(dc, stat_txt.c_str(), -1, &qr_stat, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
         }
 
@@ -367,8 +370,8 @@ struct HudWindow::Impl {
         wchar_t footer_txt[320];
         const std::string right_info = !s.phone_url.empty()
             ? (s.phone_call_active
-                   ? ("Phone Call: " + s.phone_peer + "  (" + s.phone_url + ")")
-                   : ("Phone Call: " + s.phone_url))
+                   ? (std::string(tr.footer_phone_call) + ": " + s.phone_peer + "  (" + s.phone_url + ")")
+                   : (std::string(tr.footer_phone_call) + ": " + s.phone_url))
             : status_msg;
         std::swprintf(footer_txt, 320,
                       L"Frames tx=%llu  rx=%llu   |   GPU %.1f ms/frame   |   RSS %.1f MB   |   %ls",
@@ -544,6 +547,11 @@ void HudWindow::set_status_line(const std::string& line) {
     impl_->status_line = line;
 }
 
+void HudWindow::set_ui_language(const std::string& lang_code) {
+    std::lock_guard<std::mutex> lk(impl_->mu);
+    impl_->ui_lang = normalize_ui_lang(lang_code);
+}
+
 #else
 
 struct HudWindow::Impl {};
@@ -555,6 +563,7 @@ bool HudWindow::close_requested() const noexcept { return false; }
 void HudWindow::update_metrics(const HudSnapshot&) {}
 void HudWindow::append_transcript_token(const std::string&, const std::string&) {}
 void HudWindow::set_status_line(const std::string&) {}
+void HudWindow::set_ui_language(const std::string&) {}
 
 #endif
 

@@ -1,8 +1,10 @@
 #include "ps5buddy/web_call_server.hpp"
+#include "ps5buddy/i18n.hpp"
 #include "ps5buddy/model_manager.hpp"
 #include "ps5buddy/qr_code.hpp"
 #include "ps5buddy/ws_client.hpp"
 #include "web_call_ui.hpp"
+#include "web_i18n.hpp"
 #include "web_setup_ui.hpp"
 
 #include <algorithm>
@@ -661,6 +663,8 @@ struct WebCallServer::Impl {
     WebCallCallbacks cbs;
     std::string html_page;
     std::string setup_html_page;
+    std::string i18n_js;
+    std::string ui_lang;
     std::string ca_cert_bytes;
     std::string lan_ip = "127.0.0.1";
 
@@ -774,7 +778,7 @@ struct WebCallServer::Impl {
         std::snprintf(buf, sizeof(buf),
                       "{\"state\":\"%s\",\"call_active\":%s,\"peer\":\"%s\","
                       "\"avg_ms\":%.1f,\"frames_sent\":%llu,\"frames_received\":%llu,"
-                      "\"https\":%s,\"http_port\":%u,\"https_port\":%u}",
+                      "\"https\":%s,\"http_port\":%u,\"https_port\":%u,\"console_lang\":\"%s\"}",
                       state_to_str(m.state),
                       call_on ? "true" : "false",
                       WebCallServer::json_escape(peer).c_str(),
@@ -783,7 +787,8 @@ struct WebCallServer::Impl {
                       static_cast<unsigned long long>(m.frames_received),
                       https_active.load() ? "true" : "false",
                       static_cast<unsigned>(cfg.http_port),
-                      static_cast<unsigned>(https_active.load() ? cfg.https_port : 0));
+                      static_cast<unsigned>(https_active.load() ? cfg.https_port : 0),
+                      WebCallServer::json_escape(ui_lang).c_str());
         return std::string(buf);
     }
 
@@ -1119,6 +1124,8 @@ struct WebCallServer::Impl {
             if (st.write_all(reinterpret_cast<const uint8_t*>(resp_str.data()), resp_str.size())) {
                 run_ws_call_session(st, peer_ip, std::move(leftover));
             }
+        } else if (method == "GET" && path == "/i18n.js") {
+            send_http_response(st, 200, "OK", "application/javascript; charset=utf-8", i18n_js, true);
         } else if (method == "GET" && (path == "/setup" || path == "/start" || path == "/qr")) {
             send_http_response(st, 200, "OK", "text/html; charset=utf-8", setup_html_page);
         } else if (method == "GET" && (path == "/call" || path == "/phone")) {
@@ -1260,8 +1267,10 @@ struct WebCallServer::Impl {
             }
         } else if (method == "POST" && (path == "/api/tuning/reset" || path == "/api/tuning/reset_session")) {
             if (cbs.on_reset_session) cbs.on_reset_session();
-            send_http_response(st, 200, "OK", "application/json; charset=utf-8",
-                               "{\"ok\":true,\"message\":\"Zresetowano kontekst rozmowy Haru-4B.\"}", true);
+            const std::string rmsg = (ui_lang == "pl")
+                ? "{\"ok\":true,\"message\":\"Zresetowano kontekst rozmowy Haru-4B.\"}"
+                : "{\"ok\":true,\"message\":\"Conversation context reset.\"}";
+            send_http_response(st, 200, "OK", "application/json; charset=utf-8", rmsg, true);
         } else if (method == "POST" && path == "/api/tuning/voice") {
             const std::string body = read_post_body_max(10u * 1024u * 1024u, 25);
             if (!cfg.model_mgr) {
@@ -1371,7 +1380,11 @@ bool WebCallServer::start(const WebCallConfig& cfg, WebCallCallbacks cbs) {
     }
 
     const uint16_t advertised_tls_port = impl_->https_active.load() ? cfg.https_port : 0;
-    impl_->html_page = web_ui::build_web_call_html(cfg.bot_name, advertised_tls_port);
+    impl_->ui_lang = !cfg.ui_lang.empty()
+        ? normalize_ui_lang(cfg.ui_lang)
+        : (cfg.model_mgr ? cfg.model_mgr->console_language() : detect_console_language().code);
+    impl_->i18n_js = web_ui::build_web_i18n_js();
+    impl_->html_page = web_ui::build_web_call_html(cfg.bot_name, advertised_tls_port, impl_->ui_lang);
 
     const std::string setup_url_str =
         (cfg.http_port > 0)
@@ -1385,7 +1398,7 @@ bool WebCallServer::start(const WebCallConfig& cfg, WebCallCallbacks cbs) {
     const QrCode qr_call = encode_qr_code(call_url_str);
     impl_->setup_html_page = web_ui::build_web_setup_html(
         cfg.bot_name, impl_->lan_ip, advertised_tls_port, setup_url_str,
-        qr_setup.to_svg(4), qr_call.to_svg(4));
+        qr_setup.to_svg(4), qr_call.to_svg(4), impl_->ui_lang);
 
     // Load DER Root CA cert (ca.cer) for 1-tap iPhone/Android profile install via GET /ca.cer
     impl_->ca_cert_bytes.clear();

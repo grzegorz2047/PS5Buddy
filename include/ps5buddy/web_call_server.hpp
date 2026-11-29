@@ -18,6 +18,7 @@ struct WebCallConfig {
     std::string cert_path = "server.crt";
     std::string key_path  = "server.key";
     std::string bot_name  = "Haru-4B";
+    std::string ui_lang   = "";        // Console language ("pl", "en", "de", ...); empty = auto-detect in browser
     ModelManager* model_mgr = nullptr; // Optional built-in Model Manager API (/api/models*)
 };
 

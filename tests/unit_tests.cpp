@@ -3,6 +3,7 @@
 #include "ps5buddy/daemon.hpp"
 #include "ps5buddy/dualsense_hid.hpp"
 #include "ps5buddy/http_client.hpp"
+#include "ps5buddy/i18n.hpp"
 #include "ps5buddy/memory_watchdog.hpp"
 #include "ps5buddy/model_manager.hpp"
 #include "ps5buddy/qr_code.hpp"
@@ -1465,6 +1466,122 @@ void test_model_tuning_and_voice_lock() {
     std::printf("[PASS] test_model_tuning_and_voice_lock (presets, WAV voice lock, VAD live, models.cfg)\n");
 }
 
+void test_console_language_i18n() {
+    namespace fs = std::filesystem;
+
+    // 1. Official Sony PS5 system language IDs
+    CHECK(ps5buddy::map_ps5_system_lang_id(0) == "ja", "PS5 lang 0 -> ja");
+    CHECK(ps5buddy::map_ps5_system_lang_id(1) == "en", "PS5 lang 1 -> en");
+    CHECK(ps5buddy::map_ps5_system_lang_id(2) == "fr", "PS5 lang 2 -> fr");
+    CHECK(ps5buddy::map_ps5_system_lang_id(3) == "es", "PS5 lang 3 -> es");
+    CHECK(ps5buddy::map_ps5_system_lang_id(4) == "de", "PS5 lang 4 -> de");
+    CHECK(ps5buddy::map_ps5_system_lang_id(5) == "it", "PS5 lang 5 -> it");
+    CHECK(ps5buddy::map_ps5_system_lang_id(8) == "ru", "PS5 lang 8 -> ru");
+    CHECK(ps5buddy::map_ps5_system_lang_id(9) == "ko", "PS5 lang 9 -> ko");
+    CHECK(ps5buddy::map_ps5_system_lang_id(11) == "zh", "PS5 lang 11 -> zh");
+    CHECK(ps5buddy::map_ps5_system_lang_id(16) == "pl", "PS5 lang 16 -> pl");
+    CHECK(ps5buddy::map_ps5_system_lang_id(17) == "pt", "PS5 lang 17 -> pt");
+    CHECK(ps5buddy::map_ps5_system_lang_id(18) == "en", "PS5 lang 18 -> en");
+    CHECK(ps5buddy::map_ps5_system_lang_id(99) == "en", "unknown PS5 lang -> en fallback");
+
+    // 2. Normalization & Haru-4B initial language mapping
+    CHECK(ps5buddy::normalize_ui_lang("pl_PL.UTF-8") == "pl", "normalize pl_PL.UTF-8");
+    CHECK(ps5buddy::normalize_ui_lang("zh-Hans") == "zh", "normalize zh-Hans");
+    CHECK(ps5buddy::normalize_ui_lang("pt-BR") == "pt", "normalize pt-BR");
+    CHECK(ps5buddy::normalize_ui_lang("POSIX").empty(), "normalize POSIX -> empty");
+    CHECK(ps5buddy::default_haru_language_for_console("de") == "de", "German console -> German Haru-4B");
+    CHECK(ps5buddy::default_haru_language_for_console("ja") == "ja", "Japanese console -> Japanese Haru-4B");
+    CHECK(ps5buddy::default_haru_language_for_console("pl") == "en", "Polish console -> English Haru-4B fallback");
+
+    // 3. TV HUD localized strings & safe Latin fallback for CJK
+    CHECK(std::string(ps5buddy::hud_strings_for("pl").qr_call_from_phone).find("ZADZWO") != std::string::npos,
+          "Polish TV HUD strings active");
+    CHECK(std::string(ps5buddy::hud_strings_for("de").qr_call_from_phone).find("HANDY") != std::string::npos,
+          "German TV HUD strings active");
+    CHECK(std::string(ps5buddy::hud_strings_for("ja").qr_call_from_phone) == "CALL FROM PHONE",
+          "CJK TV HUD safely falls back to Latin English for Wine GDI fonts");
+
+    // 4. console_lang.txt detection + first-run Haru-4B alignment + /i18n.js HTTP endpoint
+    const fs::path tmp_de = fs::temp_directory_path() / "ps5buddy_test_i18n_de";
+    const fs::path tmp_pl = fs::temp_directory_path() / "ps5buddy_test_i18n_pl";
+    std::error_code ec;
+    fs::remove_all(tmp_de, ec);
+    fs::remove_all(tmp_pl, ec);
+    fs::create_directories(tmp_de, ec);
+    fs::create_directories(tmp_pl, ec);
+    { std::ofstream f(tmp_de / "console_lang.txt"); f << "de\n"; }
+    { std::ofstream f(tmp_pl / "console_lang.txt"); f << "pl\n"; }
+
+    {
+        ps5buddy::ModelManager mm_de(tmp_de.string());
+        CHECK(mm_de.console_language() == "de", "ModelManager reads de from console_lang.txt");
+        CHECK(mm_de.language() == "de", "First-run German console auto-selects German Haru-4B");
+    }
+    {
+        ps5buddy::ModelManager mm_pl(tmp_pl.string());
+        CHECK(mm_pl.console_language() == "pl", "ModelManager reads pl from console_lang.txt");
+        CHECK(mm_pl.language() == "en", "First-run Polish console keeps English Haru-4B");
+
+        constexpr uint16_t kPort = 24898;
+        ps5buddy::WebCallServer web;
+        ps5buddy::WebCallConfig wcfg{};
+        wcfg.http_port = kPort;
+        wcfg.https_port = 0;
+        wcfg.ui_lang = "pl";
+        wcfg.model_mgr = &mm_pl;
+        CHECK(web.start(wcfg, {}), "WebCallServer starts with ui_lang=pl");
+
+        auto raw_get = [&](const std::string& req_path) -> std::string {
+#if defined(_WIN32)
+            SOCKET s = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+            if (s == INVALID_SOCKET) return {};
+#else
+            int s = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+            if (s < 0) return {};
+#endif
+            sockaddr_in a{};
+            a.sin_family = AF_INET;
+            a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+            a.sin_port = htons(kPort);
+            std::string out;
+            if (::connect(s, reinterpret_cast<sockaddr*>(&a), sizeof(a)) == 0) {
+                const std::string req = "GET " + req_path + " HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n";
+                ::send(s, req.data(), static_cast<int>(req.size()), 0);
+                char buf[4096];
+                for (;;) {
+                    const int n = ::recv(s, buf, sizeof(buf), 0);
+                    if (n <= 0) break;
+                    out.append(buf, static_cast<size_t>(n));
+                }
+            }
+#if defined(_WIN32)
+            closesocket(s);
+#else
+            ::close(s);
+#endif
+            return out;
+        };
+
+        const std::string i18n_resp = raw_get("/i18n.js");
+        CHECK(i18n_resp.find("200 OK") != std::string::npos &&
+                  i18n_resp.find("PS5_I18N") != std::string::npos &&
+                  i18n_resp.find("L.pl") != std::string::npos &&
+                  i18n_resp.find("L.ja") != std::string::npos,
+              "GET /i18n.js serves all 11 UI language bundles");
+
+        const std::string setup_resp = raw_get("/setup");
+        CHECK(setup_resp.find("__PS5_CONSOLE_LANG__=\"pl\"") != std::string::npos &&
+                  setup_resp.find("/i18n.js") != std::string::npos,
+              "GET /setup injects PS5 console language and loads /i18n.js");
+
+        web.stop();
+    }
+
+    fs::remove_all(tmp_de, ec);
+    fs::remove_all(tmp_pl, ec);
+    std::printf("[PASS] test_console_language_i18n (PS5 lang IDs, HUD, /i18n.js, console_lang.txt)\n");
+}
+
 } // namespace
 
 int main() {
@@ -1486,6 +1603,7 @@ int main() {
     test_model_manager_and_api();
     test_auto_tls_cert_generation();
     test_model_tuning_and_voice_lock();
+    test_console_language_i18n();
 
     if (g_failed > 0) {
         std::fprintf(stderr, "\nTotal failures: %d\n", g_failed);

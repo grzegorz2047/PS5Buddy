@@ -9,12 +9,12 @@ namespace web_ui {
 // Split into <= 8 KB chunks to stay safely below MSVC's 16,380-byte literal limit (C2026).
 
 inline const char* kSetupPart1 = R"PS5SETUP(<!DOCTYPE html>
-<html lang="pl">
+<html lang="__PS5BUDDY_UI_LANG_ATTR__">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#070b14">
-<title>PS5Buddy — Konfiguracja i Modele</title>
+<title>PS5Buddy — Setup &amp; Models</title>
 <style>
 :root{
   --bg:#070b14;--card:rgba(18,26,44,.86);--border:rgba(148,163,184,.18);
@@ -183,34 +183,37 @@ h1{margin:0;font-size:24px;font-weight:800;letter-spacing:-.02em}
 inline const char* kSetupPart2 = R"PS5SETUP(<body>
 <div class="wrap">
   <div class="head">
-    <div class="logo">🎮 PS5Buddy · __PS5BUDDY_BOT_NAME__</div>
-    <h1>Podłącz swój telefon</h1>
-    <p class="sub">Jednorazowa konfiguracja połączenia HTTPS oraz zarządzanie modelami <strong>Haru-4B</strong> i <strong>Qwen3-ASR</strong> na PS5.</p>
+    <div style="display:flex;align-items:center;justify-content:center;gap:8px;flex-wrap:wrap;margin-bottom:8px">
+      <div class="logo" style="margin-bottom:0">🎮 PS5Buddy · __PS5BUDDY_BOT_NAME__</div>
+      <select id="uiLangSel" aria-label="UI Language" style="padding:5px 10px;border-radius:999px;border:1px solid rgba(148,163,184,.3);background:rgba(15,23,42,.85);color:#e2e8f0;font-size:12px;font-weight:700"></select>
+    </div>
+    <h1 data-i18n="setup_h1">Connect your phone</h1>
+    <p class="sub" data-i18n="setup_sub">One-time HTTPS setup, live tuning, and model management for Haru-4B &amp; Qwen3-ASR on PS5.</p>
   </div>
 
   <div class="warn-box" id="missingModelsBanner">
-    <strong>⚠️ Brak modelu głosowego Haru-4B na PS5.</strong><br>
-    Pobierz go bezpośrednio z internetu na konsolę, z serwera <code>ftp://</code> albo wskaż istniejący plik <code>.gguf</code> na dysku PS5.
-    <button class="btn btn-amber btn-sm" id="btnGoModels" type="button" style="margin-top:8px">📦 Otwórz menedżer modeli</button>
+    <strong data-i18n="miss_title">⚠️ Haru-4B voice model missing on PS5.</strong><br>
+    <span data-i18n="miss_desc">Download it directly onto the console, pull via ftp://, or point to an existing .gguf file.</span>
+    <button class="btn btn-amber btn-sm" id="btnGoModels" type="button" style="margin-top:8px" data-i18n="miss_btn">📦 Open Model Manager</button>
   </div>
 
   <div class="ready-card" id="readyCard">
-    <div class="ready-title">✅ Certyfikat działa! Możesz już dzwonić</div>
-    <div class="ready-sub">Twoje urządzenie ufa połączeniu HTTPS z PS5.</div>
-    <a class="btn btn-green" id="readyCallBtn" href="#">📞 Otwórz telefon i zadzwoń</a>
+    <div class="ready-title" data-i18n="ready_title">✅ Certificate trusted! Ready to call</div>
+    <div class="ready-sub" data-i18n="ready_sub">Your device trusts the HTTPS connection to PS5.</div>
+    <a class="btn btn-green" id="readyCallBtn" href="#" data-i18n="ready_btn">📞 Open Phone &amp; Call</a>
   </div>
 
   <div class="warn-box" id="iosNotSafari">
-    <strong>Uwaga na iPhonie:</strong> otwórz tę stronę w <strong>Safari</strong> (nie w Chrome ani w skanerze), inaczej iPhone nie pozwoli pobrać profilu certyfikatu.
-    <button class="btn btn-ghost" id="btnCopyUrl" type="button">📋 Skopiuj adres strony</button>
+    <span data-i18n="ios_safari_warn">On iPhone: open this page in Safari (not Chrome or QR scanner), otherwise iOS cannot download the profile.</span>
+    <button class="btn btn-ghost" id="btnCopyUrl" type="button" data-i18n="copy_url">📋 Copy page URL</button>
   </div>
 
   <div class="tabs" role="tablist">
-    <button class="tab active" data-tab="ios" type="button">📱 iOS</button>
-    <button class="tab" data-tab="android" type="button">🤖 Andr</button>
-    <button class="tab" data-tab="models" type="button">📦 Modele<span class="tab-dot" id="modelsDot"></span></button>
-    <button class="tab" data-tab="tuning" type="button">🎛️ Strój</button>
-    <button class="tab" data-tab="qr" type="button">📷 QR</button>
+    <button class="tab active" data-tab="ios" type="button" data-i18n="tab_ios">📱 iOS</button>
+    <button class="tab" data-tab="android" type="button" data-i18n="tab_android">🤖 Andr</button>
+    <button class="tab" data-tab="models" type="button"><span data-i18n="tab_models">📦 Models</span><span class="tab-dot" id="modelsDot"></span></button>
+    <button class="tab" data-tab="tuning" type="button" data-i18n="tab_tuning">🎛️ Tune</button>
+    <button class="tab" data-tab="qr" type="button" data-i18n="tab_qr">📷 QR</button>
   </div>
 
   <div class="card">
@@ -218,32 +221,28 @@ inline const char* kSetupPart2 = R"PS5SETUP(<body>
       <div class="step">
         <div class="num">1</div>
         <div class="step-body">
-          <div class="step-title">Pobierz certyfikat PS5 (tylko raz)</div>
-          <p class="step-desc">Kliknij przycisk poniżej w <strong>Safari</strong>, następnie wybierz <strong>Pozwól</strong> i <strong>Zamknij</strong>.</p>
-          <a class="btn btn-blue" href="/ca.cer">⬇️ Pobierz certyfikat dla iPhone</a>
+          <div class="step-title" data-i18n="ios_s1_t">Download PS5 certificate (once)</div>
+          <p class="step-desc" data-i18n="ios_s1_d">Tap the button below in Safari, then choose Allow and Close.</p>
+          <a class="btn btn-blue" href="/ca.cer" data-i18n="ios_s1_btn">⬇️ Download certificate for iPhone</a>
         </div>
       </div>
 
       <div class="step">
         <div class="num">2</div>
         <div class="step-body">
-          <div class="step-title">Zatwierdź w Ustawieniach iPhone'a</div>
-          <p class="step-desc">Wykonaj te 2 kliknięcia w aplikacji <strong>Ustawienia</strong>:</p>
-          <div class="path">
-            <strong>2a.</strong> Ustawienia → <strong>Pobrano profil</strong> → <strong>Zainstaluj</strong> (wpisz kod ekranu)
-          </div>
-          <div class="path">
-            <strong>2b.</strong> Ustawienia → Ogólne → To urządzenie → <strong>Zaufane certyfikaty</strong> → włącz <strong>PS5Buddy Local CA</strong>
-          </div>
+          <div class="step-title" data-i18n="ios_s2_t">Trust in iPhone Settings</div>
+          <p class="step-desc" data-i18n="ios_s2_d">Complete these 2 quick taps in Settings:</p>
+          <div class="path" data-i18n="ios_s2a">2a. Settings → Profile Downloaded → Install (enter passcode)</div>
+          <div class="path" data-i18n="ios_s2b">2b. Settings → General → About → Certificate Trust Settings → enable PS5Buddy Local CA</div>
         </div>
       </div>
 
       <div class="step">
         <div class="num ok">3</div>
         <div class="step-body">
-          <div class="step-title">Zadzwoń do __PS5BUDDY_BOT_NAME__</div>
-          <p class="step-desc">Wróć do Safari i kliknij przycisk poniżej — możesz potem dodać stronę do ekranu głównego jak zwykłą aplikację!</p>
-          <a class="btn btn-green" id="iosCallBtn" href="#">📞 Otwórz telefon i zadzwoń</a>
+          <div class="step-title" data-i18n="ios_s3_t">Call __PS5BUDDY_BOT_NAME__</div>
+          <p class="step-desc" data-i18n="ios_s3_d">Return to Safari and tap below — you can also Add to Home Screen like a native app!</p>
+          <a class="btn btn-green" id="iosCallBtn" href="#" data-i18n="ready_btn">📞 Open Phone &amp; Call</a>
         </div>
       </div>
     </div>
@@ -252,27 +251,27 @@ inline const char* kSetupPart2 = R"PS5SETUP(<body>
       <div class="step">
         <div class="num">1</div>
         <div class="step-body">
-          <div class="step-title">Otwórz bezpieczny ekran telefonu</div>
-          <p class="step-desc">Na Androidzie (Chrome) nie musisz instalować żadnego profilu. Po prostu kliknij zielony przycisk poniżej:</p>
-          <a class="btn btn-green" id="andCallBtn" href="#">📞 Otwórz telefon (HTTPS)</a>
+          <div class="step-title" data-i18n="and_s1_t">Open secure phone dialer</div>
+          <p class="step-desc" data-i18n="and_s1_d">On Android (Chrome) no profile install is needed. Simply tap the green button below:</p>
+          <a class="btn btn-green" id="andCallBtn" href="#" data-i18n="and_s1_btn">📞 Open Phone (HTTPS)</a>
         </div>
       </div>
 
       <div class="step">
         <div class="num">2</div>
         <div class="step-body">
-          <div class="step-title">Zaakceptuj lokalny ekran Chrome</div>
-          <p class="step-desc">Gdy Chrome wyświetli informację o certyfikacie lokalnym PS5, kliknij:</p>
-          <div class="path"><strong>Zaawansowane</strong> → <strong>Przejdź do __PS5BUDDY_LAN_IP__</strong></div>
+          <div class="step-title" data-i18n="and_s2_t">Accept local Chrome warning</div>
+          <p class="step-desc" data-i18n="and_s2_d">When Chrome shows the local PS5 cert notice, tap:</p>
+          <div class="path" data-i18n="and_s2_p">Advanced → Proceed to __PS5BUDDY_LAN_IP__</div>
         </div>
       </div>
 
       <div class="step">
         <div class="num ok">3</div>
         <div class="step-body">
-          <div class="step-title">Kliknij zieloną słuchawkę i mów!</div>
-          <p class="step-desc">Zezwól przeglądarce na mikrofon — możesz rozmawiać normalnie trzymając telefon przy uchu lub na głośniku.</p>
-          <a class="btn btn-ghost" href="/ca.cer">Opcjonalnie: pobierz certyfikat CA (.cer)</a>
+          <div class="step-title" data-i18n="and_s3_t">Tap the green call button &amp; talk!</div>
+          <p class="step-desc" data-i18n="and_s3_d">Allow microphone access — hold your phone like a real call or use speakerphone.</p>
+          <a class="btn btn-ghost" href="/ca.cer" data-i18n="and_s3_btn">Optional: download CA certificate (.cer)</a>
         </div>
       </div>
     </div>
@@ -283,14 +282,14 @@ inline const char* kSetupPart3 = R"PS5SETUP(
       <div class="m-card" id="card-lang">
         <div class="m-head">
           <div>
-            <div class="m-title">🌍 Język modelu (Haru-4B &amp; ASR)</div>
-            <div class="m-sub">Wybierz język rozmowy z dostępnych natywnych języków Haru-4B — zmiana działa od razu bez restartu PS5</div>
+            <div class="m-title" data-i18n="lang_card_t">🌍 Model Language (Haru-4B &amp; ASR)</div>
+            <div class="m-sub" data-i18n="lang_card_s">Pick a native Haru-4B conversation language — switches instantly without restarting PS5</div>
           </div>
           <span class="badge ok" id="langBadge">EN</span>
         </div>
         <div class="m-input-row">
           <select class="m-in" id="langSelect" style="font-family:inherit;font-size:13px"></select>
-          <button class="btn btn-blue btn-sm" id="btnSaveLang" type="button" style="width:auto;padding:0 14px">Zastosuj</button>
+          <button class="btn btn-blue btn-sm" id="btnSaveLang" type="button" style="width:auto;padding:0 14px" data-i18n="btn_apply">Apply</button>
         </div>
         <div class="m-err" id="langErr"></div>
         <div class="m-msg" id="langMsg"></div>
@@ -300,27 +299,27 @@ inline const char* kSetupPart3 = R"PS5SETUP(
         <div class="m-head">
           <div>
             <div class="m-title">🧠 Haru-4B</div>
-            <div class="m-sub">Główny model głosowy AI (wymagany, PS5 Vulkan GPU)</div>
+            <div class="m-sub" data-i18n="haru_sub">Main voice AI model (required, PS5 Vulkan GPU)</div>
           </div>
-          <span class="badge miss" id="haruBadge">Sprawdzanie...</span>
+          <span class="badge miss" id="haruBadge" data-i18n="badge_check">Checking...</span>
         </div>
-        <div class="url-box" id="haruPathLbl">Ścieżka: --</div>
+        <div class="url-box" id="haruPathLbl">--</div>
         <div class="prog-wrap" id="haruProgWrap">
           <div class="prog-bar"><div class="prog-fill" id="haruProgFill"></div></div>
           <div class="prog-meta"><span id="haruProgTxt">0%</span><span id="haruProgSpd">0 MB/s</span></div>
-          <button class="btn btn-red btn-sm" id="btnHaruCancel" type="button">✖ Anuluj pobieranie</button>
+          <button class="btn btn-red btn-sm" id="btnHaruCancel" type="button" data-i18n="btn_cancel_dl">✖ Cancel download</button>
         </div>
         <div class="m-err" id="haruErr"></div>
         <div class="m-msg" id="haruMsg"></div>
-        <div class="step-desc"><strong>1. Pobierz z internetu prosto na PS5 (HuggingFace):</strong></div>
+        <div class="step-desc"><strong data-i18n="dl_from_hf">1. Download directly onto PS5 (HuggingFace):</strong></div>
         <div class="btn-row">
-          <button class="btn btn-blue btn-sm" id="btnHaruQ8" type="button">⬇️ Q8_0 (4.7 GB · Najlepszy)</button>
-          <button class="btn btn-ghost btn-sm" id="btnHaruQ4" type="button">⬇️ Q4_K (2.8 GB · Lżejszy)</button>
+          <button class="btn btn-blue btn-sm" id="btnHaruQ8" type="button" data-i18n="haru_q8">⬇️ Q8_0 (4.7 GB · Best)</button>
+          <button class="btn btn-ghost btn-sm" id="btnHaruQ4" type="button" data-i18n="haru_q4">⬇️ Q4_K (2.8 GB · Lighter)</button>
         </div>
-        <div class="step-desc"><strong>2. Wskaż ścieżkę na PS5/FTP lub pobierz z <code>ftp://</code> / <code>https://</code>:</strong></div>
+        <div class="step-desc"><strong data-i18n="path_or_url">2. Point to a PS5/FTP path or pull from ftp:// / https://:</strong></div>
         <div class="m-input-row">
-          <input class="m-in" id="haruPathIn" type="text" placeholder="/data/ps5buddy/models/Haru-4B.gguf lub ftp://...">
-          <button class="btn btn-green btn-sm" id="btnHaruPath" type="button" style="width:auto;padding:0 14px">Ustaw</button>
+          <input class="m-in" id="haruPathIn" type="text" placeholder="/data/ps5buddy/models/Haru-4B.gguf or ftp://...">
+          <button class="btn btn-green btn-sm" id="btnHaruPath" type="button" style="width:auto;padding:0 14px" data-i18n="btn_set">Set</button>
         </div>
       </div>
 
@@ -328,42 +327,38 @@ inline const char* kSetupPart3 = R"PS5SETUP(
         <div class="m-head">
           <div>
             <div class="m-title">🎙️ Qwen3-ASR-0.6B</div>
-            <div class="m-sub">Transkrypcja Twojego głosu „Ty:” na żywo (opcjonalny)</div>
+            <div class="m-sub" data-i18n="asr_sub">Live 'You:' speech transcription (optional, CPU)</div>
           </div>
-          <span class="badge miss" id="asrBadge">Sprawdzanie...</span>
+          <span class="badge miss" id="asrBadge" data-i18n="badge_check">Checking...</span>
         </div>
-        <div class="url-box" id="asrPathLbl">Ścieżka: --</div>
+        <div class="url-box" id="asrPathLbl">--</div>
         <div class="prog-wrap" id="asrProgWrap">
           <div class="prog-bar"><div class="prog-fill" id="asrProgFill"></div></div>
           <div class="prog-meta"><span id="asrProgTxt">0%</span><span id="asrProgSpd">0 MB/s</span></div>
-          <button class="btn btn-red btn-sm" id="btnAsrCancel" type="button">✖ Anuluj pobieranie</button>
+          <button class="btn btn-red btn-sm" id="btnAsrCancel" type="button" data-i18n="btn_cancel_dl">✖ Cancel download</button>
         </div>
         <div class="m-err" id="asrErr"></div>
         <div class="m-msg" id="asrMsg"></div>
-        <div class="step-desc"><strong>1. Pobierz z internetu prosto na PS5 (HuggingFace):</strong></div>
+        <div class="step-desc"><strong data-i18n="dl_from_hf">1. Download directly onto PS5 (HuggingFace):</strong></div>
         <div class="btn-row">
-          <button class="btn btn-blue btn-sm" id="btnAsrQ8" type="button">⬇️ Q8_0 (803 MB · Zalecany)</button>
-          <button class="btn btn-ghost btn-sm" id="btnAsrQ4" type="button">⬇️ Q4_K (480 MB · Lżejszy)</button>
+          <button class="btn btn-blue btn-sm" id="btnAsrQ8" type="button" data-i18n="asr_q8">⬇️ Q8_0 (803 MB · Recommended)</button>
+          <button class="btn btn-ghost btn-sm" id="btnAsrQ4" type="button" data-i18n="asr_q4">⬇️ Q4_K (480 MB · Lighter)</button>
         </div>
-        <div class="step-desc"><strong>2. Wskaż ścieżkę na PS5/FTP lub pobierz z <code>ftp://</code> / <code>https://</code>:</strong></div>
+        <div class="step-desc"><strong data-i18n="path_or_url">2. Point to a PS5/FTP path or pull from ftp:// / https://:</strong></div>
         <div class="m-input-row">
-          <input class="m-in" id="asrPathIn" type="text" placeholder="/data/ps5buddy/models/Qwen3-ASR-0.6B.gguf lub ftp://...">
-          <button class="btn btn-green btn-sm" id="btnAsrPath" type="button" style="width:auto;padding:0 14px">Ustaw</button>
+          <input class="m-in" id="asrPathIn" type="text" placeholder="/data/ps5buddy/models/Qwen3-ASR-0.6B.gguf or ftp://...">
+          <button class="btn btn-green btn-sm" id="btnAsrPath" type="button" style="width:auto;padding:0 14px" data-i18n="btn_set">Set</button>
         </div>
       </div>
 
       <div class="m-card">
         <div class="m-head">
-          <div class="m-title">📂 Wgrywasz przez FTP lub dysk USB?</div>
+          <div class="m-title" data-i18n="ftp_title">📂 Uploading via FTP or USB?</div>
         </div>
-        <p class="step-desc">
-          Możesz wgrać pliki <code>.gguf</code> z komputera przez FTP (port <code>2121</code>) do folderu aplikacji lub wspólnego folderu modeli:
-        </p>
+        <p class="step-desc" data-i18n="ftp_desc1">Upload .gguf files from PC via FTP (port 2121) into the app folder or shared models folder:</p>
         <div class="url-box" id="ftpStorageHint">ftp://__PS5BUDDY_LAN_IP__:2121/data/ps5buddy/models/</div>
-        <p class="step-desc">
-          Obsługiwane lokalizacje: <code>/data/ps5buddy/models/</code>, <code>/data/homebrew/PPSA83602/prefix/drive_c/PS5Buddy/</code>, <code>/mnt/ext1/</code>, <code>/mnt/usb0/</code>.
-        </p>
-        <button class="btn btn-ghost btn-sm" id="btnScanGguf" type="button">🔍 Szukaj plików .gguf na PS5</button>
+        <p class="step-desc" data-i18n="ftp_desc2">Supported locations: /data/ps5buddy/models/, /data/homebrew/PPSA83602/prefix/drive_c/PS5Buddy/, /mnt/ext1/, /mnt/usb0/.</p>
+        <button class="btn btn-ghost btn-sm" id="btnScanGguf" type="button" data-i18n="btn_scan">🔍 Scan PS5 for .gguf files</button>
         <div class="scan-list" id="scanList"></div>
       </div>
     </div>
@@ -374,17 +369,17 @@ inline const char* kSetupPart3b = R"PS5SETUP(
       <div class="m-card">
         <div class="m-head">
           <div>
-            <div class="m-title">⚡ Szybkie profile strojenia</div>
-            <div class="m-sub">Jedno kliknięcie ustawia optymalny balans głosu, kontekstu i anty-echa</div>
+            <div class="m-title" data-i18n="t_presets_t">⚡ Quick Tuning Presets</div>
+            <div class="m-sub" data-i18n="t_presets_s">1-tap balance for voice stability, context memory, and anti-echo</div>
           </div>
         </div>
         <div class="preset-grid">
-          <button class="btn btn-green btn-sm" data-preset="stable" type="button">🎯 Stabilny (Zalecany)</button>
-          <button class="btn btn-blue btn-sm" data-preset="buddy" type="button">💬 Kumpel do gry</button>
-          <button class="btn btn-ghost btn-sm" data-preset="listener" type="button">🤫 Cichy słuchacz</button>
-          <button class="btn btn-ghost btn-sm" data-preset="lively" type="button">⚡ Żywiołowy</button>
+          <button class="btn btn-green btn-sm" data-preset="stable" type="button" data-i18n="pre_stable">🎯 Stable (Recommended)</button>
+          <button class="btn btn-blue btn-sm" data-preset="buddy" type="button" data-i18n="pre_buddy">💬 Gaming Buddy</button>
+          <button class="btn btn-ghost btn-sm" data-preset="listener" type="button" data-i18n="pre_listener">🤫 Quiet Listener</button>
+          <button class="btn btn-ghost btn-sm" data-preset="lively" type="button" data-i18n="pre_lively">⚡ Lively</button>
         </div>
-        <button class="btn btn-amber btn-sm" id="btnResetSession" type="button">🔄 Wyczyść kontekst (zacznij nową rozmowę)</button>
+        <button class="btn btn-amber btn-sm" id="btnResetSession" type="button" data-i18n="btn_reset_ctx">🔄 Clear context (start fresh conversation)</button>
         <div class="m-err" id="tuneErr"></div>
         <div class="m-msg" id="tuneMsg"></div>
       </div>
@@ -392,150 +387,150 @@ inline const char* kSetupPart3b = R"PS5SETUP(
       <div class="m-card">
         <div class="m-head">
           <div>
-            <div class="m-title">🛡️ Kontekst i ochrona przed „mówieniem do siebie”</div>
-            <div class="m-sub">Kontroluje pamięć rozmowy, wtrącenia AI oraz bramkę szumu / echa</div>
+            <div class="m-title" data-i18n="t_ctx_t">🛡️ Context &amp; Anti-Self-Talk</div>
+            <div class="m-sub" data-i18n="t_ctx_s">Controls conversation memory, turn-taking, and noise/echo gating</div>
           </div>
         </div>
 
         <div class="f-grp">
-          <div class="f-row"><span>Chęć zabierania głosu (EOP bias)</span><span class="f-val" id="valEop">0.00</span></div>
+          <div class="f-row"><span data-i18n="lbl_eop">Speaking eagerness (EOP bias)</span><span class="f-val" id="valEop">0.00</span></div>
           <input class="rng" id="inEop" type="range" min="-2.0" max="2.0" step="0.05" value="0.0">
-          <div class="f-hint">Niżej (-0.5..0.0) = AI nie gada samo do siebie i czeka aż skończysz; wyżej (+0.3..+0.9) = odpowiada szybciej.</div>
+          <div class="f-hint" data-i18n="hint_eop">Lower (-0.5..0.0) = stops self-talk &amp; interruptions; higher (+0.3..+0.9) = faster replies.</div>
         </div>
 
         <div class="f-grp">
-          <div class="f-row"><span>Wtrącenia „uh-huh / mhm” (Backchannel)</span></div>
+          <div class="f-row"><span data-i18n="lbl_bc">Backchannels ('uh-huh / mhm')</span></div>
           <select class="m-in" id="inBackchannel" style="font-family:inherit;font-size:13px">
-            <option value="low">Rzadko (low — zalecane, mniej samogadania)</option>
-            <option value="mid">Średnio (mid)</option>
-            <option value="high">Często (high)</option>
+            <option value="low" data-i18n="bc_low">Low (recommended, less chatter)</option>
+            <option value="mid" data-i18n="bc_mid">Medium</option>
+            <option value="high" data-i18n="bc_high">High</option>
           </select>
         </div>
 
         <div class="f-grp">
-          <div class="f-row"><span>Długość pamięci rozmowy</span><span class="f-val" id="valMaxSec">10 min (600 s)</span></div>
+          <div class="f-row"><span data-i18n="lbl_maxsec">Conversation memory</span><span class="f-val" id="valMaxSec">10 min (600 s)</span></div>
           <input class="rng" id="inMaxSec" type="range" min="60" max="1800" step="60" value="600">
-          <div class="f-hint">Ile czasu model trzyma pełny kontekst w VRAM (10 min ≈ 0.3 GB, 20 min ≈ 0.6 GB z 12 GB PS5).</div>
+          <div class="f-hint" data-i18n="hint_maxsec">How long full context stays in VRAM (10 min ≈ 0.3 GB of 12 GB PS5).</div>
         </div>
 
         <div class="f-grp">
-          <div class="f-row"><span>Auto-reset po długiej ciszy</span></div>
+          <div class="f-row"><span data-i18n="lbl_idle">Auto-reset after silence</span></div>
           <select class="m-in" id="inIdleReset" style="font-family:inherit;font-size:13px">
-            <option value="0">Wyłączony — nie kasuj kontekstu (Zalecane)</option>
-            <option value="60">Po 60 s ciszy</option>
-            <option value="120">Po 2 min ciszy</option>
-            <option value="300">Po 5 min ciszy</option>
-            <option value="600">Po 10 min ciszy</option>
+            <option value="0" data-i18n="idle_off">Disabled — keep context (Recommended)</option>
+            <option value="60" data-i18n="idle_60">After 60 s silence</option>
+            <option value="120" data-i18n="idle_120">After 2 min silence</option>
+            <option value="300" data-i18n="idle_300">After 5 min silence</option>
+            <option value="600" data-i18n="idle_600">After 10 min silence</option>
           </select>
         </div>
 
         <label class="chk-row">
           <div>
-            <div style="font-size:13px;font-weight:700">Bramka ciszy i anty-echo (Noise Gate)</div>
-            <div class="f-hint">Gdy nie mówisz, wysyła czystą ciszę zamiast szumu tła lub echa z głośnika telefonu.</div>
+            <div style="font-size:13px;font-weight:700" data-i18n="lbl_gate">Silence &amp; Anti-Echo Gate (Noise Gate)</div>
+            <div class="f-hint" data-i18n="hint_gate">Replaces idle room noise / speakerphone echo with clean silence.</div>
           </div>
           <input id="inGate" type="checkbox" checked>
         </label>
 
         <div class="f-grp">
-          <div class="f-row"><span>Próg mikrofonu (VAD)</span><span class="f-val" id="valVad">0.015</span></div>
+          <div class="f-row"><span data-i18n="lbl_vad">Mic threshold (VAD)</span><span class="f-val" id="valVad">0.015</span></div>
           <input class="rng" id="inVad" type="range" min="0.004" max="0.050" step="0.001" value="0.015">
-          <div class="f-hint">Podnieś, jeśli AI reaguje na dźwięk z TV, wentylator albo szum pokoju.</div>
+          <div class="f-hint" data-i18n="hint_vad">Raise if AI reacts to TV audio, fan, or background noise.</div>
         </div>
 
         <div class="f-grp">
-          <div class="f-row"><span>Blokada echa gdy AI mówi (Barge-in)</span><span class="f-val" id="valBarge">2.5×</span></div>
+          <div class="f-row"><span data-i18n="lbl_barge">AI echo guard (Barge-in)</span><span class="f-val" id="valBarge">2.5×</span></div>
           <input class="rng" id="inBarge" type="range" min="1.0" max="4.0" step="0.1" value="2.5">
-          <div class="f-hint">Wyżej (2.5–3.5×) = AI nie słyszy własnego głosu z głośnika telefonu i nie odpowiada samo sobie.</div>
+          <div class="f-hint" data-i18n="hint_barge">Higher (2.5–3.5×) prevents AI from answering its own speakerphone echo.</div>
         </div>
 
         <div class="f-grp">
-          <div class="f-row"><span>Maks. wzmocnienie mikrofonu (AGC)</span><span class="f-val" id="valAgc">2.5×</span></div>
+          <div class="f-row"><span data-i18n="lbl_agc">Max mic boost (AGC)</span><span class="f-val" id="valAgc">2.5×</span></div>
           <input class="rng" id="inAgc" type="range" min="1.0" max="6.5" step="0.25" value="2.5">
-          <div class="f-hint">Niżej (1.5–2.5×) zapobiega podbijaniu cichych szumów tła do poziomu mowy.</div>
+          <div class="f-hint" data-i18n="hint_agc">Lower (1.5–2.5×) prevents amplifying quiet room hiss into fake speech.</div>
         </div>
       </div>
 
       <div class="m-card">
         <div class="m-head">
           <div>
-            <div class="m-title">🎤 Blokada głosu (przeciw zmianie barwy)</div>
-            <div class="m-sub">Próbka głosu + stały seed kotwiczą barwę Haru-4B, żeby głos nie przeskakiwał</div>
+            <div class="m-title" data-i18n="t_voice_t">🎤 Voice Lock (Stop Voice Drift)</div>
+            <div class="m-sub" data-i18n="t_voice_s">Reference sample + fixed seed anchor Haru-4B's timbre</div>
           </div>
-          <span class="badge miss" id="voiceBadge">Domyślny</span>
+          <span class="badge miss" id="voiceBadge" data-i18n="v_default">Default</span>
         </div>
-        <div class="url-box" id="voicePathLbl">Głos referencyjny: brak (domyślny głos modelu)</div>
+        <div class="url-box" id="voicePathLbl" data-i18n="v_none">Reference voice: none (default Haru-4B voice)</div>
         <div class="btn-row">
-          <button class="btn btn-blue btn-sm" id="btnRecVoice" type="button">🎙️ Nagraj 6 s próbkę</button>
-          <button class="btn btn-ghost btn-sm" id="btnUploadWav" type="button">📁 Wgraj .wav</button>
+          <button class="btn btn-blue btn-sm" id="btnRecVoice" type="button" data-i18n="btn_rec">🎙️ Record 6s sample</button>
+          <button class="btn btn-ghost btn-sm" id="btnUploadWav" type="button" data-i18n="btn_up_wav">📁 Upload .wav</button>
           <input id="wavFileIn" type="file" accept=".wav,audio/wav" style="display:none">
         </div>
         <div class="m-input-row">
-          <input class="m-in" id="inVoicePath" type="text" placeholder="/data/ps5buddy/models/voice.wav lub .voice.gguf">
-          <button class="btn btn-green btn-sm" id="btnSetVoicePath" type="button" style="width:auto;padding:0 12px">Ustaw</button>
-          <button class="btn btn-red btn-sm" id="btnClearVoice" type="button" style="width:auto;padding:0 10px" title="Usuń blokadę głosu">✖</button>
+          <input class="m-in" id="inVoicePath" type="text" placeholder="/data/ps5buddy/models/voice.wav or .voice.gguf">
+          <button class="btn btn-green btn-sm" id="btnSetVoicePath" type="button" style="width:auto;padding:0 12px" data-i18n="btn_set">Set</button>
+          <button class="btn btn-red btn-sm" id="btnClearVoice" type="button" style="width:auto;padding:0 10px">✖</button>
         </div>
         <div class="f-grp">
-          <div class="f-row"><span>Stały Seed głosu (-1 = losowy)</span></div>
+          <div class="f-row"><span data-i18n="lbl_seed">Fixed Voice Seed (-1 = random)</span></div>
           <div class="m-input-row">
             <input class="m-in" id="inSeed" type="number" step="1" min="-1" max="9007199254740991" value="42">
-            <button class="btn btn-ghost btn-sm" id="btnRandSeed" type="button" style="width:auto;padding:0 12px">🎲 Losuj</button>
+            <button class="btn btn-ghost btn-sm" id="btnRandSeed" type="button" style="width:auto;padding:0 12px" data-i18n="btn_rand">🎲 Random</button>
           </div>
         </div>
         <div class="f-grp">
-          <div class="f-row"><span>Trzymanie barwy głosu (Guidance CFG)</span><span class="f-val" id="valGuid">1.70</span></div>
+          <div class="f-row"><span data-i18n="lbl_guid">Voice adherence (Guidance CFG)</span><span class="f-val" id="valGuid">1.70</span></div>
           <input class="rng" id="inGuid" type="range" min="1.0" max="2.0" step="0.05" value="1.70">
-          <div class="f-hint">Wyżej (1.70–1.95) = głos dużo stabilniej trzyma jedną barwę i mniej dryfuje.</div>
+          <div class="f-hint" data-i18n="hint_guid">Higher (1.70–1.95) keeps voice timbre much steadier.</div>
         </div>
       </div>
 
       <div class="m-card">
         <div class="m-head">
           <div>
-            <div class="m-title">🎭 Osobowość i karta postaci</div>
-            <div class="m-sub">Określa język, imię, płeć i styl rozmowy (działa przy wybranym języku ≠ auto)</div>
+            <div class="m-title" data-i18n="t_card_t">🎭 Personality &amp; Character Card</div>
+            <div class="m-sub" data-i18n="t_card_s">Sets language, name, gender, and style (requires language ≠ auto)</div>
           </div>
         </div>
         <div class="f-grp">
-          <div class="f-row"><span>Język rozmowy</span></div>
+          <div class="f-row"><span data-i18n="lbl_lang">Conversation language</span></div>
           <select class="m-in" id="inTuneLang" style="font-family:inherit;font-size:13px"></select>
-          <div class="f-hint" id="autoCardWarn" style="color:#fde68a;display:none">⚠️ W trybie „auto” Haru-4B pomija kartę postaci (imię, płeć, osobowość). Wybierz konkretny język (np. English), aby karta działała.</div>
+          <div class="f-hint" id="autoCardWarn" style="color:#fde68a;display:none" data-i18n="warn_auto_card">⚠️ In 'auto' mode Haru-4B skips the character card.</div>
         </div>
         <div class="grid2">
           <div class="f-grp">
-            <div class="f-row"><span>Imię AI</span></div>
+            <div class="f-row"><span data-i18n="lbl_botname">AI Name</span></div>
             <input class="m-in" id="inBotName" type="text" maxlength="64" placeholder="Alex">
           </div>
           <div class="f-grp">
-            <div class="f-row"><span>Płeć głosu</span></div>
+            <div class="f-row"><span data-i18n="lbl_gender">Voice Gender</span></div>
             <select class="m-in" id="inGender" style="font-family:inherit;font-size:13px">
-              <option value="male">Męski (male)</option>
-              <option value="female">Żeński (female)</option>
+              <option value="male" data-i18n="g_male">Male</option>
+              <option value="female" data-i18n="g_female">Female</option>
             </select>
           </div>
         </div>
         <div class="grid2">
           <div class="f-grp">
-            <div class="f-row"><span>Twoje imię (opcj.)</span></div>
-            <input class="m-in" id="inOtherName" type="text" maxlength="64" placeholder="np. Grzegorz">
+            <div class="f-row"><span data-i18n="lbl_other">Your name (opt.)</span></div>
+            <input class="m-in" id="inOtherName" type="text" maxlength="64">
           </div>
           <div class="f-grp">
-            <div class="f-row"><span>Relacja (opcj.)</span></div>
-            <input class="m-in" id="inRelation" type="text" maxlength="128" placeholder="np. Gaming friends">
+            <div class="f-row"><span data-i18n="lbl_rel">Relationship (opt.)</span></div>
+            <input class="m-in" id="inRelation" type="text" maxlength="128">
           </div>
         </div>
         <div class="f-grp">
-          <div class="f-row"><span>Sytuacja / kontekst</span></div>
+          <div class="f-row"><span data-i18n="lbl_sit">Situation / context</span></div>
           <input class="m-in" id="inSituation" type="text" maxlength="256">
         </div>
         <div class="f-grp">
-          <div class="f-row"><span>Opis osobowości (Persona)</span></div>
+          <div class="f-row"><span data-i18n="lbl_persona">Persona description</span></div>
           <textarea class="f-ta" id="inPersona" maxlength="360"></textarea>
         </div>
         <label class="chk-row">
           <div>
-            <div style="font-size:13px;font-weight:700">AI zaczyna rozmowę jako pierwsze</div>
-            <div class="f-hint">Gdy włączone, model przywita się sam po połączeniu.</div>
+            <div style="font-size:13px;font-weight:700" data-i18n="lbl_speakfirst">AI speaks first on connect</div>
+            <div class="f-hint" data-i18n="hint_speakfirst">When enabled, AI greets automatically on call start.</div>
           </div>
           <input id="inSpeakFirst" type="checkbox">
         </label>
@@ -544,29 +539,29 @@ inline const char* kSetupPart3b = R"PS5SETUP(
       <div class="m-card">
         <div class="m-head">
           <div>
-            <div class="m-title">🧪 Parametry próbkowania (Zaawansowane)</div>
-            <div class="m-sub">Kontrolują kreatywność i spójność wypowiedzi</div>
+            <div class="m-title" data-i18n="t_samp_t">🧪 Sampling (Advanced)</div>
+            <div class="m-sub" data-i18n="t_samp_s">Controls creativity and response consistency</div>
           </div>
         </div>
         <div class="f-grp">
-          <div class="f-row"><span>Temperatura</span><span class="f-val" id="valTemp">0.60</span></div>
+          <div class="f-row"><span data-i18n="lbl_temp">Temperature</span><span class="f-val" id="valTemp">0.60</span></div>
           <input class="rng" id="inTemp" type="range" min="0.0" max="1.5" step="0.05" value="0.60">
-          <div class="f-hint">Niżej (0.45–0.60) = bardziej logiczne, spójne odpowiedzi; wyżej (0.8+) = większa losowość.</div>
+          <div class="f-hint" data-i18n="hint_temp">Lower (0.45–0.60) = more coherent; higher (0.8+) = more varied.</div>
         </div>
         <div class="f-grp">
-          <div class="f-row"><span>Top-K (0 = wszystkie tokeny)</span><span class="f-val" id="valTopK">25</span></div>
+          <div class="f-row"><span data-i18n="lbl_topk">Top-K (0 = all tokens)</span><span class="f-val" id="valTopK">25</span></div>
           <input class="rng" id="inTopK" type="range" min="0" max="100" step="1" value="25">
         </div>
         <div class="f-grp">
-          <div class="f-row"><span>Top-P (Nucleus)</span><span class="f-val" id="valTopP">0.92</span></div>
+          <div class="f-row"><span data-i18n="lbl_topp">Top-P (Nucleus)</span><span class="f-val" id="valTopP">0.92</span></div>
           <input class="rng" id="inTopP" type="range" min="0.10" max="1.00" step="0.02" value="0.92">
         </div>
       </div>
 
-      <button class="btn btn-green" id="btnSaveTuning" type="button" style="margin-top:0">💾 Zapisz i zastosuj na PS5</button>
+      <button class="btn btn-green" id="btnSaveTuning" type="button" style="margin-top:0" data-i18n="btn_save_tune">💾 Save &amp; Apply on PS5</button>
       <div class="btn-row">
-        <button class="btn btn-ghost btn-sm" id="btnDefaultTuning" type="button">↩️ Przywróć domyślne</button>
-        <a class="btn btn-blue btn-sm" id="tuneCallBtn" href="#" style="text-align:center">📞 Wróć do rozmowy</a>
+        <button class="btn btn-ghost btn-sm" id="btnDefaultTuning" type="button" data-i18n="btn_def_tune">↩️ Defaults</button>
+        <a class="btn btn-blue btn-sm" id="tuneCallBtn" href="#" style="text-align:center" data-i18n="btn_back_call">📞 Back to Call</a>
       </div>
     </div>
 )PS5SETUP";
@@ -577,28 +572,52 @@ inline const char* kSetupPart3c = R"PS5SETUP(
         <div class="qr-frame" id="qrSetupBox">__PS5BUDDY_QR_SETUP_SVG__</div>
         <div class="qr-frame" id="qrCallBox" style="display:none">__PS5BUDDY_QR_CALL_SVG__</div>
         <div class="url-box" id="qrUrlLabel">__PS5BUDDY_SETUP_URL__</div>
-        <p class="step-desc" id="qrCaption">Skieruj aparat w telefonie (w tej samej sieci Wi-Fi) na ten kod QR, aby otworzyć instrukcję krok po kroku.</p>
+        <p class="step-desc" id="qrCaption" data-i18n="qr_cap_setup">Point your phone camera (on the same Wi-Fi) at this QR code for step-by-step setup.</p>
         <div class="qr-switch">
-          <button class="btn btn-blue" id="btnQrSetup" type="button">QR: Pierwszy start</button>
-          <button class="btn btn-ghost" id="btnQrCall" type="button">QR: Od razu telefon</button>
+          <button class="btn btn-blue" id="btnQrSetup" type="button" data-i18n="qr_btn_setup">QR: First setup</button>
+          <button class="btn btn-ghost" id="btnQrCall" type="button" data-i18n="qr_btn_call">QR: Direct call</button>
         </div>
-        <a class="btn btn-green" id="qrDirectBtn" href="#">📞 Otwórz telefon na tym urządzeniu</a>
+        <a class="btn btn-green" id="qrDirectBtn" href="#" data-i18n="qr_open_here">📞 Open Phone on this device</a>
       </div>
     </div>
   </div>
 
   <div class="foot">
-    PS5Buddy działa w 100% lokalnie w Twojej sieci Wi-Fi (PS5: <strong>__PS5BUDDY_LAN_IP__</strong>).<br>
-    Żadne nagrania głosu nie opuszczają Twojego domu.
+    <span data-i18n="foot_local">PS5Buddy runs 100% locally on your Wi-Fi (PS5: __PS5BUDDY_LAN_IP__).</span><br>
+    <span data-i18n="foot_priv">No voice recordings ever leave your home.</span>
   </div>
 </div>
+<script>window.__PS5_CONSOLE_LANG__="__PS5BUDDY_UI_LANG__";</script>
+<script src="/i18n.js"></script>
 )PS5SETUP";
 
 inline const char* kSetupPart4 = R"PS5SETUP(<script>
 (() => {
   const TLS_PORT = __PS5BUDDY_TLS_PORT__;
   const LAN_IP = "__PS5BUDDY_LAN_IP__";
+  const BOT_NAME = "__PS5BUDDY_BOT_NAME__";
   const SETUP_URL = "__PS5BUDDY_SETUP_URL__";
+  const I18N = window.PS5_I18N || { t: k => k, applyDom: () => {}, setLang: () => {}, labels: [], getStored: () => 'auto', onChange: () => {} };
+  const T = (k, v) => I18N.t(k, v);
+  const VARS = { bot: BOT_NAME, ip: LAN_IP };
+
+  const uiSel = document.getElementById('uiLangSel');
+  if (uiSel && I18N.labels) {
+    I18N.labels.forEach(opt => {
+      const o = document.createElement('option');
+      o.value = opt.code; o.textContent = '🌐 ' + opt.label;
+      uiSel.appendChild(o);
+    });
+    uiSel.value = I18N.getStored();
+    uiSel.addEventListener('change', () => {
+      I18N.setLang(uiSel.value);
+      I18N.applyDom(VARS);
+      document.title = T('setup_title');
+    });
+  }
+  I18N.applyDom(VARS);
+  document.title = T('setup_title');
+
   const CALL_URL = TLS_PORT > 0
     ? ("https://" + location.hostname + ":" + TLS_PORT + "/")
     : (location.protocol + "//" + location.host + "/call");
@@ -649,9 +668,9 @@ inline const char* kSetupPart4 = R"PS5SETUP(<script>
     copyBtn.addEventListener('click', async () => {
       try {
         await navigator.clipboard.writeText(location.href);
-        copyBtn.textContent = '✅ Skopiowano! Wklej w Safari';
+        copyBtn.textContent = T('copied_url');
       } catch (_) {
-        prompt('Skopiuj adres i wklej w Safari:', location.href);
+        prompt(T('copy_url'), location.href);
       }
     });
   }
@@ -665,13 +684,13 @@ inline const char* kSetupPart4 = R"PS5SETUP(<script>
   btnQrSetup.addEventListener('click', () => {
     qrSetupBox.style.display = 'flex'; qrCallBox.style.display = 'none';
     qrUrlLabel.textContent = SETUP_URL;
-    qrCaption.textContent = 'Skieruj aparat w telefonie (w tej samej sieci Wi-Fi) na ten kod QR, aby otworzyć instrukcję krok po kroku.';
+    qrCaption.textContent = T('qr_cap_setup');
     btnQrSetup.className = 'btn btn-blue'; btnQrCall.className = 'btn btn-ghost';
   });
   btnQrCall.addEventListener('click', () => {
     qrSetupBox.style.display = 'none'; qrCallBox.style.display = 'flex';
     qrUrlLabel.textContent = CALL_URL;
-    qrCaption.textContent = 'Dla telefonu, który ma już zainstalowany certyfikat — otwiera od razu ekran dzwonienia HTTPS.';
+    qrCaption.textContent = T('qr_cap_call');
     btnQrCall.className = 'btn btn-green'; btnQrSetup.className = 'btn btn-ghost';
   });
 
@@ -697,13 +716,13 @@ inline const char* kSetupPart4 = R"PS5SETUP(<script>
       });
       const data = await r.json().catch(() => ({ ok: r.ok, message: r.statusText }));
       if (!data.ok) {
-        setMsg(slot, data.message || 'Błąd operacji', true);
+        setMsg(slot, data.message || 'Error', true);
       } else {
-        setMsg(slot, data.message || 'Gotowe', false);
+        setMsg(slot, data.message || T('msg_saved'), false);
       }
       pollModels();
     } catch (e) {
-      setMsg(slot, 'Błąd połączenia z PS5: ' + e.message, true);
+      setMsg(slot, T('msg_conn_err') + e.message, true);
     }
   }
 
@@ -719,7 +738,7 @@ inline const char* kSetupPart4 = R"PS5SETUP(<script>
 
     if (s.downloading) {
       badge.className = 'badge dl';
-      badge.textContent = '⏳ Pobieranie ' + Math.round(s.dl_pct || 0) + '%';
+      badge.textContent = T('badge_dl', { pct: Math.round(s.dl_pct || 0) });
       progWrap.classList.add('show');
       const pct = Math.max(0, Math.min(100, s.dl_pct || 0));
       progFill.style.width = pct.toFixed(1) + '%';
@@ -731,17 +750,17 @@ inline const char* kSetupPart4 = R"PS5SETUP(<script>
       progWrap.classList.remove('show');
       if (s.loaded) {
         badge.className = 'badge ok';
-        badge.textContent = '✅ Załadowany (' + (s.size_mb || 0).toFixed(0) + ' MB)';
+        badge.textContent = T('badge_loaded', { mb: (s.size_mb || 0).toFixed(0) });
       } else if (s.installed) {
         badge.className = 'badge dl';
-        badge.textContent = '📦 Na dysku (' + (s.size_mb || 0).toFixed(0) + ' MB)';
+        badge.textContent = T('badge_disk', { mb: (s.size_mb || 0).toFixed(0) });
       } else {
         badge.className = 'badge miss';
-        badge.textContent = '⚠️ Brak modelu';
+        badge.textContent = T('badge_miss');
       }
     }
 
-    pathLbl.textContent = s.path ? ('Ścieżka: ' + s.path) : 'Ścieżka: nie znaleziono pliku .gguf';
+    pathLbl.textContent = s.path ? (T('path_pfx') + s.path) : T('path_none');
     if (s.error && !s.downloading) {
       errEl.textContent = s.error;
       errEl.classList.add('show');
@@ -812,13 +831,15 @@ inline const char* kSetupPart4 = R"PS5SETUP(<script>
 
   document.getElementById('btnScanGguf').addEventListener('click', async () => {
     const list = document.getElementById('scanList');
-    list.innerHTML = '<div class="step-desc">Skanowanie dysków PS5 (/data, /mnt/ext1, /mnt/usb0)...</div>';
+    list.innerHTML = '<div class="step-desc"></div>';
+    list.firstChild.textContent = T('scanning');
     try {
       const r = await fetch('/api/models/scan', { cache: 'no-store' });
       const d = await r.json();
       list.innerHTML = '';
       if (!d.files || !d.files.length) {
-        list.innerHTML = '<div class="step-desc">Nie znaleziono żadnych plików .gguf w domyślnych katalogach. Wpisz pełną ścieżkę powyżej lub pobierz model z internetu.</div>';
+        list.innerHTML = '<div class="step-desc"></div>';
+        list.firstChild.textContent = T('scan_none');
         return;
       }
       d.files.forEach(f => {
@@ -834,18 +855,19 @@ inline const char* kSetupPart4 = R"PS5SETUP(<script>
         row.className = 'btn-row';
         const bh = document.createElement('button');
         bh.type = 'button'; bh.className = 'btn btn-blue btn-sm';
-        bh.textContent = 'Ustaw jako Haru-4B';
+        bh.textContent = T('set_as_haru');
         bh.addEventListener('click', () => apiPost('/api/models/path', { slot: 'haru', path: f.path }, 'haru'));
         const ba = document.createElement('button');
         ba.type = 'button'; ba.className = 'btn btn-ghost btn-sm';
-        ba.textContent = 'Ustaw jako ASR';
+        ba.textContent = T('set_as_asr');
         ba.addEventListener('click', () => apiPost('/api/models/path', { slot: 'asr', path: f.path }, 'asr'));
         row.appendChild(bh); row.appendChild(ba);
         item.appendChild(nm); item.appendChild(pt); item.appendChild(row);
         list.appendChild(item);
       });
     } catch (e) {
-      list.innerHTML = '<div class="step-desc">Błąd skanowania: ' + e.message + '</div>';
+      list.innerHTML = '<div class="step-desc"></div>';
+      list.firstChild.textContent = T('msg_conn_err') + e.message;
     }
   });
 
@@ -876,6 +898,9 @@ inline const char* kSetupPart5 = R"PS5SETUP(<script>
 (() => {
   const $ = id => document.getElementById(id);
   const TLS_PORT = __PS5BUDDY_TLS_PORT__;
+  const I18N = window.PS5_I18N || { t: k => k, onChange: () => {} };
+  const T = (k, v) => I18N.t(k, v);
+  let lastTuning = null;
 
   function setTuneMsg(text, isErr) {
     const errEl = $('tuneErr'), msgEl = $('tuneMsg');
@@ -939,19 +964,21 @@ inline const char* kSetupPart5 = R"PS5SETUP(<script>
     $('inTopK').value = (typeof t.top_k === 'number') ? t.top_k : 25;
     $('inTopP').value = t.top_p || 0.92;
 
+    lastTuning = t;
     const vb = $('voiceBadge'), vl = $('voicePathLbl');
     if (t.voice_active && t.voice_path) {
       vb.className = 'badge ok';
-      vb.textContent = '🔒 Zablokowany (' + (t.voice_kb || 0) + ' KB)';
-      vl.textContent = 'Głos referencyjny: ' + t.voice_path;
+      vb.textContent = T('v_locked', { kb: t.voice_kb || 0 });
+      vl.textContent = T('v_pfx') + t.voice_path;
       $('inVoicePath').value = t.voice_path;
     } else {
       vb.className = 'badge miss';
-      vb.textContent = 'Domyślny';
-      vl.textContent = 'Głos referencyjny: brak (domyślny głos Haru-4B)';
+      vb.textContent = T('v_default');
+      vl.textContent = T('v_none');
     }
     updateLabels();
   }
+  I18N.onChange(() => { if (lastTuning) applyTuningToForm(lastTuning); });
 
   async function loadTuning() {
     try {
@@ -968,10 +995,10 @@ inline const char* kSetupPart5 = R"PS5SETUP(<script>
         body: JSON.stringify(payload)
       });
       const d = await r.json().catch(() => ({ ok: r.ok, message: r.statusText }));
-      setTuneMsg(d.message || (d.ok ? 'Zapisano!' : 'Błąd zapisu'), !d.ok);
+      setTuneMsg(d.message || (d.ok ? T('msg_saved') : 'Error'), !d.ok);
       if (d.tuning) applyTuningToForm(d.tuning);
     } catch (e) {
-      setTuneMsg('Błąd połączenia z PS5: ' + e.message, true);
+      setTuneMsg(T('msg_conn_err') + e.message, true);
     }
   }
 
@@ -1012,22 +1039,22 @@ inline const char* kSetupPart5 = R"PS5SETUP(<script>
     try {
       const r = await fetch('/api/tuning/reset', { method: 'POST' });
       const d = await r.json().catch(() => ({ ok: r.ok }));
-      setTuneMsg(d.message || 'Zresetowano rozmowę.', !d.ok);
-    } catch (e) { setTuneMsg('Błąd połączenia: ' + e.message, true); }
+      setTuneMsg(d.message || T('msg_reset_ok'), !d.ok);
+    } catch (e) { setTuneMsg(T('msg_conn_err') + e.message, true); }
   });
 
   async function uploadVoiceBlob(blob) {
     try {
-      setTuneMsg('Wysyłanie próbki głosu na PS5...', false);
+      setTuneMsg(T('msg_wav_up'), false);
       const r = await fetch('/api/tuning/voice', {
         method: 'POST',
         headers: { 'Content-Type': 'audio/wav' },
         body: blob
       });
       const d = await r.json().catch(() => ({ ok: r.ok, message: r.statusText }));
-      setTuneMsg(d.message || (d.ok ? 'Zablokowano głos!' : 'Błąd próbki'), !d.ok);
+      setTuneMsg(d.message || (d.ok ? T('msg_saved') : 'Error'), !d.ok);
       if (d.tuning) applyTuningToForm(d.tuning);
-    } catch (e) { setTuneMsg('Błąd wysyłania WAV: ' + e.message, true); }
+    } catch (e) { setTuneMsg(T('msg_conn_err') + e.message, true); }
   }
 
   $('btnSetVoicePath').addEventListener('click', async () => {
@@ -1038,9 +1065,9 @@ inline const char* kSetupPart5 = R"PS5SETUP(<script>
         body: JSON.stringify({ path: $('inVoicePath').value.trim() })
       });
       const d = await r.json().catch(() => ({ ok: r.ok, message: r.statusText }));
-      setTuneMsg(d.message || 'Gotowe', !d.ok);
+      setTuneMsg(d.message || T('msg_saved'), !d.ok);
       if (d.tuning) applyTuningToForm(d.tuning);
-    } catch (e) { setTuneMsg('Błąd: ' + e.message, true); }
+    } catch (e) { setTuneMsg(T('msg_conn_err') + e.message, true); }
   });
   $('btnClearVoice').addEventListener('click', async () => {
     try {
@@ -1050,10 +1077,10 @@ inline const char* kSetupPart5 = R"PS5SETUP(<script>
         body: JSON.stringify({ clear: true })
       });
       const d = await r.json().catch(() => ({ ok: r.ok, message: r.statusText }));
-      setTuneMsg(d.message || 'Usunięto blokadę głosu.', !d.ok);
+      setTuneMsg(d.message || T('msg_saved'), !d.ok);
       if (d.tuning) applyTuningToForm(d.tuning);
       $('inVoicePath').value = '';
-    } catch (e) { setTuneMsg('Błąd: ' + e.message, true); }
+    } catch (e) { setTuneMsg(T('msg_conn_err') + e.message, true); }
   });
   $('btnUploadWav').addEventListener('click', () => $('wavFileIn').click());
   $('wavFileIn').addEventListener('change', ev => {
@@ -1088,8 +1115,7 @@ inline const char* kSetupPart5 = R"PS5SETUP(<script>
     const btn = $('btnRecVoice');
     if (recState) { recState.stopNow(); return; }
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      const httpsHint = TLS_PORT > 0 ? (' Otwórz stronę przez HTTPS (:' + TLS_PORT + '/setup#tuning) albo wgraj plik .wav.') : '';
-      setTuneMsg('Nagrywanie z mikrofonu wymaga HTTPS.' + httpsHint, true);
+      setTuneMsg(T('msg_rec_https', { port: TLS_PORT || 8443 }), true);
       return;
     }
     try {
@@ -1105,8 +1131,8 @@ inline const char* kSetupPart5 = R"PS5SETUP(<script>
 
       let secLeft = 6;
       btn.className = 'btn btn-red btn-sm';
-      btn.textContent = '⏹ Nagrywanie (' + secLeft + ' s)...';
-      setTuneMsg('Mów wyraźnie przez 4–6 s (próbka zablokuje barwę głosu Haru-4B)...', false);
+      btn.textContent = T('btn_rec_stop', { s: secLeft });
+      setTuneMsg(T('msg_rec_talk'), false);
 
       const finish = () => {
         if (!recState) return;
@@ -1117,17 +1143,17 @@ inline const char* kSetupPart5 = R"PS5SETUP(<script>
         const sr = ctx.sampleRate;
         try { ctx.close(); } catch (_) {}
         btn.className = 'btn btn-blue btn-sm';
-        btn.textContent = '🎙️ Nagraj 6 s próbkę';
+        btn.textContent = T('btn_rec');
         uploadVoiceBlob(encodeWav24k(chunks, sr));
       };
       const iv = setInterval(() => {
         secLeft = Math.max(0, secLeft - 1);
-        btn.textContent = '⏹ Nagrywanie (' + secLeft + ' s)...';
+        btn.textContent = T('btn_rec_stop', { s: secLeft });
       }, 1000);
       const to = setTimeout(finish, 6200);
       recState = { stopNow: finish, iv, to };
     } catch (e) {
-      setTuneMsg('Brak dostępu do mikrofonu: ' + e.message, true);
+      setTuneMsg(T('err_denied') + ' (' + e.message + ')', true);
     }
   });
 
@@ -1143,7 +1169,8 @@ inline std::string build_web_setup_html(const std::string& bot_name,
                                         uint16_t tls_port,
                                         const std::string& setup_url,
                                         const std::string& qr_setup_svg,
-                                        const std::string& qr_call_svg) {
+                                        const std::string& qr_call_svg,
+                                        const std::string& ui_lang = {}) {
     std::string html;
     html.reserve(48000);
     html += kSetupPart1;
@@ -1161,6 +1188,11 @@ inline std::string build_web_setup_html(const std::string& bot_name,
     }
     if (safe_bot.empty()) safe_bot = "Haru-4B";
 
+    std::string safe_lang;
+    for (char c : ui_lang) {
+        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '-') safe_lang.push_back(c);
+    }
+
     auto replace_all = [&](const std::string& tok, const std::string& val) {
         size_t pos = 0;
         while ((pos = html.find(tok, pos)) != std::string::npos) {
@@ -1175,6 +1207,8 @@ inline std::string build_web_setup_html(const std::string& bot_name,
     replace_all("__PS5BUDDY_SETUP_URL__", setup_url);
     replace_all("__PS5BUDDY_QR_SETUP_SVG__", qr_setup_svg);
     replace_all("__PS5BUDDY_QR_CALL_SVG__", qr_call_svg);
+    replace_all("__PS5BUDDY_UI_LANG__", safe_lang);
+    replace_all("__PS5BUDDY_UI_LANG_ATTR__", safe_lang.empty() ? "en" : safe_lang);
     return html;
 }
 

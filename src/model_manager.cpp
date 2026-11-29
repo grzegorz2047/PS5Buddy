@@ -1,4 +1,5 @@
 #include "ps5buddy/model_manager.hpp"
+#include "ps5buddy/i18n.hpp"
 #include "ps5buddy/web_call_server.hpp"
 
 #include <algorithm>
@@ -363,6 +364,8 @@ struct SlotState {
 struct ModelManager::Impl {
     std::string storage_dir;
     std::string config_path;
+    std::string console_lang;
+    bool console_lang_authoritative = false;
     mutable std::mutex mu;
     SlotState haru;
     SlotState asr;
@@ -371,12 +374,14 @@ struct ModelManager::Impl {
     LanguageCallback on_language;
     TuningCallback on_tuning;
 
+    bool is_pl() const { return console_lang == "pl"; }
+
     SlotState& state_for(ModelSlot s) { return (s == ModelSlot::Haru) ? haru : asr; }
     const SlotState& state_for(ModelSlot s) const { return (s == ModelSlot::Haru) ? haru : asr; }
 
-    void load_config() {
+    bool load_config() {
         std::ifstream f(config_path);
-        if (!f.good()) return;
+        if (!f.good()) return false;
         std::string line;
         while (std::getline(f, line)) {
             const size_t eq = line.find('=');
@@ -409,6 +414,7 @@ struct ModelManager::Impl {
             else if (k == "mic_agc_max_gain") tuning.mic_agc_max_gain = static_cast<float>(std::strtod(v.c_str(), nullptr));
         }
         tuning = ModelManager::sanitize_tuning(tuning);
+        return true;
     }
 
     void save_config_locked() const {
@@ -913,8 +919,17 @@ ModelManager::ModelManager(std::string storage_dir, const ModelTuningConfig& def
     impl_->config_path = join_path(storage_dir, "models.cfg");
     impl_->haru.slot = ModelSlot::Haru;
     impl_->asr.slot = ModelSlot::Asr;
+
+    const ConsoleLangResult cl = detect_console_language(storage_dir);
+    impl_->console_lang = cl.code;
+    impl_->console_lang_authoritative = cl.authoritative;
+
     impl_->tuning = sanitize_tuning(default_tuning);
-    impl_->load_config();
+    const bool had_cfg = impl_->load_config();
+    // On first launch (before models.cfg exists), align Haru-4B language to console language when natively supported
+    if (!had_cfg && cl.authoritative && !cl.code.empty() && impl_->tuning.language == "en") {
+        impl_->tuning.language = default_haru_language_for_console(cl.code);
+    }
 }
 
 ModelManager::~ModelManager() {
@@ -941,16 +956,16 @@ void ModelManager::set_tuning_callback(TuningCallback cb) {
 
 const std::vector<LanguageOption>& ModelManager::supported_languages() {
     static const std::vector<LanguageOption> kLangs = {
-        {"auto", "Auto (wykryj — bez karty postaci)"},
-        {"en",   "English (Angielski)"},
-        {"de",   "Deutsch (Niemiecki)"},
-        {"es",   "Espanol (Hiszpanski)"},
-        {"fr",   "Francais (Francuski)"},
-        {"ja",   "Japanese (Japonski)"},
-        {"ko",   "Korean (Koreanski)"},
-        {"pt",   "Portugues (Portugalski)"},
-        {"ru",   "Russian (Rosyjski)"},
-        {"zh",   "Chinese (Chinski)"},
+        {"auto", "Auto"},
+        {"en",   "English"},
+        {"de",   "Deutsch"},
+        {"es",   "Espa\xC3\xB1ol"},
+        {"fr",   "Fran\xC3\xA7" "ais"},
+        {"ja",   "\xE6\x97\xA5\xE6\x9C\xAC\xE8\xAA\x9E (Japanese)"},
+        {"ko",   "\xED\x95\x9C\xEA\xB5\xAD\xEC\x96\xB4 (Korean)"},
+        {"pt",   "Portugu\xC3\xAAs"},
+        {"ru",   "\xD0\xA0\xD1\x83\xD1\x81\xD1\x81\xD0\xBA\xD0\xB8\xD0\xB9 (Russian)"},
+        {"zh",   "\xE4\xB8\xAD\xE6\x96\x87 (Chinese)"},
     };
     return kLangs;
 }
@@ -1039,6 +1054,11 @@ std::string ModelManager::language() const {
     return impl_->tuning.language;
 }
 
+std::string ModelManager::console_language() const {
+    std::lock_guard<std::mutex> lk(impl_->mu);
+    return impl_->console_lang;
+}
+
 bool ModelManager::set_language(const std::string& lang_code, std::string& message_out) {
     const std::string low = to_lower(trim(lang_code));
     std::string label;
@@ -1049,7 +1069,7 @@ bool ModelManager::set_language(const std::string& lang_code, std::string& messa
         }
     }
     if (label.empty()) {
-        message_out = "Nieobslugiwany jezyk modelu: " + lang_code + " (dostepne: auto, en, de, es, fr, ja, ko, pt, ru, zh)";
+        message_out = (impl_->is_pl() ? "Nieobslugiwany jezyk modelu: " : "Unsupported model language: ") + lang_code;
         return false;
     }
     LanguageCallback lcb;
@@ -1067,7 +1087,7 @@ bool ModelManager::set_language(const std::string& lang_code, std::string& messa
     std::fflush(stdout);
     if (tcb) tcb(snap);
     else if (lcb) lcb(low);
-    message_out = "Zmieniono jezyk modelu na: " + label;
+    message_out = (impl_->is_pl() ? "Zmieniono jezyk modelu na: " : "Model language switched to: ") + label;
     return true;
 }
 
@@ -1081,7 +1101,9 @@ bool ModelManager::set_tuning(const ModelTuningConfig& next, std::string& messag
     if (!clean.voice_path.empty()) {
         const std::string tr = translate_ps5_path(clean.voice_path);
         if (!is_valid_voice_file(tr)) {
-            message_out = "Nie znaleziono poprawnego pliku glosu (.wav lub .voice.gguf): " + tr;
+            message_out = (impl_->is_pl()
+                ? "Nie znaleziono poprawnego pliku glosu (.wav lub .voice.gguf): "
+                : "Valid voice file (.wav or .voice.gguf) not found: ") + tr;
             return false;
         }
         clean.voice_path = tr;
@@ -1104,7 +1126,7 @@ bool ModelManager::set_tuning(const ModelTuningConfig& next, std::string& messag
                 clean.voice_path.empty() ? "(default)" : clean.voice_path.c_str());
     std::fflush(stdout);
     if (tcb) tcb(clean);
-    message_out = "Zapisano ustawienia i zastosowano na PS5!";
+    message_out = impl_->is_pl() ? "Zapisano ustawienia i zastosowano na PS5!" : "Tuning saved and applied on PS5!";
     return true;
 }
 
@@ -1177,7 +1199,7 @@ bool ModelManager::apply_tuning_preset(const std::string& preset_id, std::string
         return false;
     }
     if (!set_tuning(cur, message_out)) return false;
-    message_out = "Zastosowano profil: " + p;
+    message_out = (impl_->is_pl() ? "Zastosowano profil: " : "Applied preset: ") + p;
     return true;
 }
 
@@ -1189,14 +1211,16 @@ bool ModelManager::set_voice_path(const std::string& path_or_empty, std::string&
     const std::string resolved = translate_ps5_path(cleaned);
     uint64_t sz = 0;
     if (!is_valid_voice_file(resolved, &sz)) {
-        message_out = "Plik musi byc poprawnym .wav lub .voice.gguf: " + resolved;
+        message_out = (impl_->is_pl()
+            ? "Plik musi byc poprawnym .wav lub .voice.gguf: "
+            : "File must be a valid .wav or .voice.gguf: ") + resolved;
         return false;
     }
     ModelTuningConfig next = tuning();
     next.voice_path = resolved;
     next.voice_revision += 1;
     if (!set_tuning(next, message_out)) return false;
-    message_out = "Zablokowano glos z pliku: " + to_ps5_display_path(resolved);
+    message_out = (impl_->is_pl() ? "Zablokowano glos z pliku: " : "Voice locked from: ") + to_ps5_display_path(resolved);
     return true;
 }
 
@@ -1204,7 +1228,9 @@ bool ModelManager::save_voice_reference_wav(const uint8_t* wav_data, size_t len,
     constexpr size_t kMaxWavBytes = 10u * 1024u * 1024u; // 10 MB (~3.5 min 24kHz mono WAV)
     if (!wav_data || len < 44 || len > kMaxWavBytes ||
         std::memcmp(wav_data, "RIFF", 4) != 0 || std::memcmp(wav_data + 8, "WAVE", 4) != 0) {
-        message_out = "Niepoprawny plik WAV (wymagany RIFF/WAVE, min. 3 s, maks. 10 MB).";
+        message_out = impl_->is_pl()
+            ? "Niepoprawny plik WAV (wymagany RIFF/WAVE, min. 3 s, maks. 10 MB)."
+            : "Invalid WAV file (RIFF/WAVE required, min 3 s, max 10 MB).";
         return false;
     }
     const std::string dst = join_path(impl_->storage_dir, "custom_voice.wav");
@@ -1212,18 +1238,18 @@ bool ModelManager::save_voice_reference_wav(const uint8_t* wav_data, size_t len,
     {
         std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
         if (!out.good()) {
-            message_out = "Nie mozna zapisac pliku glosu na PS5: " + tmp;
+            message_out = (impl_->is_pl() ? "Nie mozna zapisac pliku glosu na PS5: " : "Cannot write voice file: ") + tmp;
             return false;
         }
         out.write(reinterpret_cast<const char*>(wav_data), static_cast<std::streamsize>(len));
         if (!out.good()) {
-            message_out = "Blad zapisu pliku glosu (sprawdz wolne miejsce na PS5).";
+            message_out = impl_->is_pl() ? "Blad zapisu pliku glosu (sprawdz wolne miejsce na PS5)." : "Failed writing voice file (check free space).";
             return false;
         }
     }
     if (!replace_file_atomic(tmp, dst)) {
         (void)std::remove(tmp.c_str());
-        message_out = "Nie udalo sie podmienic pliku glosu: " + dst;
+        message_out = (impl_->is_pl() ? "Nie udalo sie podmienic pliku glosu: " : "Could not replace voice file: ") + dst;
         return false;
     }
     ModelTuningConfig next = tuning();
@@ -1232,7 +1258,7 @@ bool ModelManager::save_voice_reference_wav(const uint8_t* wav_data, size_t len,
     if (!set_tuning(next, message_out)) return false;
     char mb[32];
     std::snprintf(mb, sizeof(mb), "%.0f KB", static_cast<double>(len) / 1024.0);
-    message_out = std::string("Zapisano i zablokowano probke glosu (") + mb + ")!";
+    message_out = std::string(impl_->is_pl() ? "Zapisano i zablokowano probke glosu (" : "Saved and locked voice sample (") + mb + ")!";
     return true;
 }
 
@@ -1240,7 +1266,9 @@ bool ModelManager::clear_voice_reference(std::string& message_out) {
     ModelTuningConfig next = tuning();
     next.voice_path.clear();
     if (!set_tuning(next, message_out)) return false;
-    message_out = "Usunieto blokade glosu (wrocono do domyslnego glosu Haru-4B).";
+    message_out = impl_->is_pl()
+        ? "Usunieto blokade glosu (wrocono do domyslnego glosu Haru-4B)."
+        : "Voice lock cleared (using default Haru-4B voice).";
     return true;
 }
 
@@ -1278,7 +1306,8 @@ std::string ModelManager::tuning_json() const {
                   static_cast<double>(voice_bytes) / 1024.0);
 
     std::ostringstream oss;
-    oss << "{\"language\":\"" << WebCallServer::json_escape(t.language)
+    oss << "{\"console_language\":\"" << WebCallServer::json_escape(console_language())
+        << "\",\"language\":\"" << WebCallServer::json_escape(t.language)
         << "\",\"bot_name\":\"" << WebCallServer::json_escape(t.bot_name)
         << "\",\"bot_gender\":\"" << WebCallServer::json_escape(t.bot_gender)
         << "\",\"other_name\":\"" << WebCallServer::json_escape(t.other_name)
@@ -1453,7 +1482,9 @@ std::vector<DiscoveredGguf> ModelManager::scan_gguf_files() const {
 bool ModelManager::set_path_or_url(ModelSlot slot, const std::string& path_or_url, std::string& message_out) {
     const std::string cleaned = trim(path_or_url);
     if (cleaned.empty()) {
-        message_out = "Podaj sciezke pliku .gguf lub adres URL (https:// / ftp://).";
+        message_out = impl_->is_pl()
+            ? "Podaj sciezke pliku .gguf lub adres URL (https:// / ftp://)."
+            : "Enter a .gguf file path or URL (https:// / ftp://).";
         return false;
     }
 
@@ -1465,7 +1496,9 @@ bool ModelManager::set_path_or_url(ModelSlot slot, const std::string& path_or_ur
     const std::string resolved = translate_ps5_path(cleaned);
     uint64_t sz = 0;
     if (!is_valid_gguf_file(resolved, &sz)) {
-        message_out = "Nie znaleziono poprawnego pliku GGUF pod sciezka: " + resolved;
+        message_out = (impl_->is_pl()
+            ? "Nie znaleziono poprawnego pliku GGUF pod sciezka: "
+            : "Valid GGUF file not found at: ") + resolved;
         return false;
     }
 
@@ -1484,7 +1517,8 @@ bool ModelManager::set_path_or_url(ModelSlot slot, const std::string& path_or_ur
                 resolved.c_str(), static_cast<double>(sz) / (1024.0 * 1024.0));
     std::fflush(stdout);
     if (cb) cb(slot, resolved);
-    message_out = "Zapisano i przeladowano model: " + to_ps5_display_path(resolved);
+    message_out = (impl_->is_pl() ? "Zapisano i przeladowano model: " : "Saved and reloaded model: ") +
+                  to_ps5_display_path(resolved);
     return true;
 }
 
@@ -1495,7 +1529,9 @@ bool ModelManager::start_preset_download(ModelSlot slot, const std::string& quan
 bool ModelManager::start_url_download(ModelSlot slot, const std::string& url, std::string& message_out) {
     ParsedUrl check{};
     if (!parse_url(url, check)) {
-        message_out = "Niepoprawny adres URL (wymagane https://, http:// lub ftp://).";
+        message_out = impl_->is_pl()
+            ? "Niepoprawny adres URL (wymagane https://, http:// lub ftp://)."
+            : "Invalid URL (expected https://, http://, or ftp://).";
         return false;
     }
 
@@ -1504,7 +1540,7 @@ bool ModelManager::start_url_download(ModelSlot slot, const std::string& url, st
         std::lock_guard<std::mutex> lk(impl_->mu);
         SlotState& st = impl_->state_for(slot);
         if (st.downloading) {
-            message_out = "Pobieranie tego modelu juz trwa.";
+            message_out = impl_->is_pl() ? "Pobieranie tego modelu juz trwa." : "Download already in progress.";
             return false;
         }
         if (st.dl_thread.joinable()) {
@@ -1540,10 +1576,12 @@ bool ModelManager::start_url_download(ModelSlot slot, const std::string& url, st
             uint64_t sz = 0;
             if (!is_valid_gguf_file(part_path, &sz)) {
                 ok = false;
-                err = "Pobrany plik nie ma naglowka GGUF (zly URL lub przekierowanie?)";
+                err = impl_->is_pl()
+                    ? "Pobrany plik nie ma naglowka GGUF (zly URL lub przekierowanie?)"
+                    : "Downloaded file is not a valid GGUF (bad URL or redirect?)";
             } else if (!replace_file_atomic(part_path, dest_path)) {
                 ok = false;
-                err = "Nie udalo sie zapisac docelowego pliku: " + dest_path;
+                err = (impl_->is_pl() ? "Nie udalo sie zapisac docelowego pliku: " : "Failed to save file: ") + dest_path;
             }
         }
         if (!ok) {
@@ -1575,7 +1613,7 @@ bool ModelManager::start_url_download(ModelSlot slot, const std::string& url, st
         }
     });
 
-    message_out = "Rozpoczeto pobieranie bezposrednio na konsole.";
+    message_out = impl_->is_pl() ? "Rozpoczeto pobieranie bezposrednio na konsole." : "Download started directly onto PS5.";
     return true;
 }
 
@@ -1654,6 +1692,7 @@ std::string ModelManager::status_json() const {
     }
     langs << "]";
     return "{\"storage_dir\":\"" + WebCallServer::json_escape(to_ps5_display_path(impl_->storage_dir)) +
+           "\",\"console_language\":\"" + WebCallServer::json_escape(console_language()) +
            "\",\"language\":\"" + WebCallServer::json_escape(cur_lang) +
            "\",\"supported_languages\":" + langs.str() +
            ",\"haru\":" + fmt_slot(h) + ",\"asr\":" + fmt_slot(a) + "}";

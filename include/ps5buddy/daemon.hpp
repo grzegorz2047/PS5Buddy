@@ -73,6 +73,7 @@ private:
     void sync_dualsense_led();
 
     DaemonConfig cfg_;
+    std::string ui_lang_;
     std::unique_ptr<ModelManager> model_mgr_;
     std::unique_ptr<IAudioDevice> audio_;
     std::unique_ptr<IDialogueBackend> backend_;

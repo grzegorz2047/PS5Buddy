@@ -43,6 +43,7 @@ public:
     void update_metrics(const HudSnapshot& snap);
     void append_transcript_token(const std::string& speaker, const std::string& token);
     void set_status_line(const std::string& line);
+    void set_ui_language(const std::string& lang_code);
 
 private:
     struct Impl;

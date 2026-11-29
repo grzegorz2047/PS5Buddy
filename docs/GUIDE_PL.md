@@ -131,6 +131,7 @@ Możesz w dowolnym momencie dostroić zachowanie Haru-4B na żywo z telefonu (us
 - **🎤 Blokada głosu (przeciw zmianie barwy głosu):**
   - Nagraj **6-sekundową próbkę głosu** prosto z telefonu (przez HTTPS), wgraj plik `.wav` albo wskaż `.wav` / `.voice.gguf` na PS5, a także ustaw **stały `Seed`** i wyższe **`Guidance CFG` (`1.70–1.90`)** — Haru-4B zakotwiczy się w jednej stabilnej barwie głosu.
 - **🎭 Karta postaci i próbkowanie:** zmiana języka, imienia AI, płci głosu, Twojego imienia, relacji, sytuacji, opisu osobowości oraz temperatury / Top-K / Top-P.
+- **🌐 Język interfejsu aplikacji:** PS5Buddy automatycznie wykrywa język systemowy Twojej konsoli PS5 (`EN`, `PL`, `DE`, `ES`, `FR`, `IT`, `PT`, `RU`, `JA`, `KO`, `ZH`) dla ekranu TV HUD oraz interfejsu telefonu (możesz go też ręcznie zmienić selektorem `🌐 Auto (PS5)` na górze strony).
 
 > **Alternatywa bez telefonu:** Możesz też mówić bezpośrednio do mikrofonu w padzie DualSense na PS5 (wysyłając na konsolę `ps5_mic_bridge.elf` na port `9021`) albo przekazać mikrofon z PC komendą `ps5buddy.exe --mode forward --host <IP-PS5> --port 24001`.
 

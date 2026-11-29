@@ -70,6 +70,7 @@ public:
     void set_loaded_state(ModelSlot slot, bool loaded, const std::string& active_path = {});
 
     std::string language() const;
+    std::string console_language() const;
     bool set_language(const std::string& lang_code, std::string& message_out);
     static const std::vector<LanguageOption>& supported_languages();
     static bool is_supported_language(const std::string& lang_code);

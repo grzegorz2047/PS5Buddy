@@ -1,4 +1,5 @@
 #include "ps5buddy/daemon.hpp"
+#include "ps5buddy/i18n.hpp"
 #include "ps5buddy/memory_watchdog.hpp"
 
 #include <algorithm>
@@ -88,6 +89,7 @@ bool VoiceDaemon::start() {
         vad_.configure(saved_tuning.vad_energy_threshold, saved_tuning.vad_barge_in_multiplier);
         gate_silence_when_idle_.store(saved_tuning.gate_silence_when_idle, std::memory_order_relaxed);
         vad_energy_threshold_.store(saved_tuning.vad_energy_threshold, std::memory_order_relaxed);
+        ui_lang_ = model_mgr_->console_language();
 
         model_mgr_->set_reload_callback([this](ModelSlot slot, const std::string& path) {
             if (backend_) {
@@ -108,6 +110,15 @@ bool VoiceDaemon::start() {
                 backend_->apply_tuning(t);
             }
         });
+    } else {
+        ui_lang_ = detect_console_language().code;
+    }
+    if (!ui_lang_.empty()) {
+        std::printf("[PS5Buddy][i18n] Console UI language: %s\n", ui_lang_.c_str());
+        std::fflush(stdout);
+    }
+    if (hud_) {
+        hud_->set_ui_language(ui_lang_);
     }
     if (backend_ && model_mgr_) {
         backend_->set_model_manager(model_mgr_.get());
@@ -174,7 +185,8 @@ bool VoiceDaemon::start() {
         wcfg.https_port = cfg_.web_tls_port;
         wcfg.cert_path = cfg_.web_cert_path;
         wcfg.key_path = cfg_.web_key_path;
-        wcfg.bot_name = (cfg_.backend_mode == BackendMode::Cascade) ? "PS5Buddy" : "Haru-4B";
+        wcfg.bot_name = (cfg_.backend_mode == BackendMode::Cascade) ? "PS5Buddy" : cfg_.bot_name;
+        wcfg.ui_lang = ui_lang_;
         wcfg.model_mgr = model_mgr_.get();
 
         WebCallCallbacks wcbs{};
@@ -391,16 +403,18 @@ void VoiceDaemon::on_web_call_state(bool active, const std::string& peer_ip) {
             backend_->reset_session();
         }
         if (hud_) {
-            hud_->set_status_line("Phone call connected from " + peer_ip);
+            const HudStrings& tr = hud_strings_for(ui_lang_);
+            hud_->set_status_line(std::string(tr.status_phone_connected_pfx) + peer_ip);
         }
     } else {
         web_capture_ring_.clear();
         muted_.store(cfg_.start_muted, std::memory_order_relaxed);
         if (hud_) {
+            const HudStrings& tr = hud_strings_for(ui_lang_);
             const std::string url = web_server_ ? web_server_->advertised_url() : std::string{};
             hud_->set_status_line(url.empty()
-                                      ? "Listening on UDP :24001 - speak naturally in English!"
-                                      : ("Ready | Phone call: " + url));
+                                      ? std::string(tr.status_ready_udp)
+                                      : (std::string(tr.status_ready_phone_pfx) + url));
         }
     }
 }
@@ -411,15 +425,16 @@ void VoiceDaemon::on_backend_state(BackendState st) {
         std::printf("[PS5Buddy] Backend state -> %s\n", backend_state_str(st));
     }
     if (hud_) {
-        if (st == BackendState::Connecting) hud_->set_status_line("Loading Haru-4B onto PS5 RADV Vulkan0...");
+        const HudStrings& tr = hud_strings_for(ui_lang_);
+        if (st == BackendState::Connecting) hud_->set_status_line(tr.status_loading_vulkan);
         else if (st == BackendState::Ready) {
             const std::string url = web_server_ ? web_server_->advertised_url() : std::string{};
             hud_->set_status_line(url.empty()
-                                      ? "Listening on UDP :24001 - speak naturally in English!"
-                                      : ("Ready | Phone call: " + url));
+                                      ? std::string(tr.status_ready_udp)
+                                      : (std::string(tr.status_ready_phone_pfx) + url));
         }
-        else if (st == BackendState::StandbyLowMemory) hud_->set_status_line("Standby (low system RAM)");
-        else hud_->set_status_line("Backend disconnected");
+        else if (st == BackendState::StandbyLowMemory) hud_->set_status_line(tr.status_standby_ram);
+        else hud_->set_status_line(tr.status_disconnected);
     }
     sync_dualsense_led();
 }
@@ -613,28 +628,31 @@ void VoiceDaemon::worker_loop() {
                     hud_->update_metrics(hs);
 
                     if (model_mgr_) {
+                        const HudStrings& tr = hud_strings_for(ui_lang_);
                         const auto hm = model_mgr_->status(ModelSlot::Haru);
                         const auto am = model_mgr_->status(ModelSlot::Asr);
                         if (hm.downloading) {
-                            char dbuf[160];
+                            char dbuf[192];
                             std::snprintf(dbuf, sizeof(dbuf),
-                                          "Pobieranie Haru-4B: %.1f%% (%.1f / %.0f MB · %.1f MB/s)",
+                                          "%s%.1f%% (%.1f / %.0f MB \xC2\xB7 %.1f MB/s)",
+                                          tr.status_dl_haru_pfx,
                                           hm.download_pct,
                                           static_cast<double>(hm.download_bytes) / (1024.0 * 1024.0),
                                           static_cast<double>(hm.download_total) / (1024.0 * 1024.0),
                                           hm.speed_mbps);
                             hud_->set_status_line(dbuf);
                         } else if (am.downloading) {
-                            char dbuf[160];
+                            char dbuf[192];
                             std::snprintf(dbuf, sizeof(dbuf),
-                                          "Pobieranie Qwen3-ASR: %.1f%% (%.1f / %.0f MB · %.1f MB/s)",
+                                          "%s%.1f%% (%.1f / %.0f MB \xC2\xB7 %.1f MB/s)",
+                                          tr.status_dl_asr_pfx,
                                           am.download_pct,
                                           static_cast<double>(am.download_bytes) / (1024.0 * 1024.0),
                                           static_cast<double>(am.download_total) / (1024.0 * 1024.0),
                                           am.speed_mbps);
                             hud_->set_status_line(dbuf);
                         } else if (!hm.installed && cur_st == BackendState::Connecting) {
-                            hud_->set_status_line("Brak modelu Haru-4B.gguf — zeskanuj kod QR obok -> zakladka Modele (pobierz z internetu lub wskaz sciezke FTP)!");
+                            hud_->set_status_line(tr.status_missing_haru);
                         }
                     }
                 }

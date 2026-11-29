@@ -131,6 +131,7 @@ Fine-tune Haru-4B live from your phone or PC browser (persisted in `models.cfg` 
 - **🎤 Voice Lock (Prevents Voice Drift):**
   - Record a **6-second reference voice sample** straight in your phone browser (over HTTPS), upload any `.wav`, or point to a `.wav` / `.voice.gguf` file on PS5, combined with a **fixed `Seed`** and higher **`Guidance CFG` (`1.70–1.90`)** so Haru-4B stays locked to one consistent voice.
 - **🎭 Character Card & Sampling:** Live language, AI name, gender, your name, relationship, situation, persona prompt, speak-first toggle, temperature, Top-K, and Top-P.
+- **🌐 Automatic Console UI Language:** PS5Buddy reads your PS5 system language automatically (`EN`, `PL`, `DE`, `ES`, `FR`, `IT`, `PT`, `RU`, `JA`, `KO`, `ZH`) for both the TV HUD and smartphone web UI (with a manual `🌐 Auto (PS5)` selector in the header).
 
 > **Alternative (No Phone Needed):** You can also talk using a PS5 DualSense controller directly by sending `ps5_mic_bridge.elf` to your PS5 (`elfldr:9021`), or stream a PC microphone to the PS5 using `ps5buddy.exe --mode forward --host <PS5-IP> --port 24001`.
 

@@ -9,14 +9,14 @@ namespace web_ui {
 // Split into <= 8 KB chunks to stay safely below MSVC's 16,380-byte string literal limit (C2026).
 
 inline const char* kHtmlPart1 = R"PS5HTML(<!DOCTYPE html>
-<html lang="pl">
+<html lang="__PS5BUDDY_UI_LANG_ATTR__">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="theme-color" content="#070b14">
-<title>PS5Buddy — Połączenie głosowe</title>
+<title>PS5Buddy — Voice Call</title>
 <style>
 :root{
   --bg:#070b14;--panel:rgba(20,28,46,.76);--border:rgba(148,163,184,.16);
@@ -142,17 +142,17 @@ inline const char* kHtmlPart2 = R"PS5HTML(<body>
     <div class="pill"><span class="dot" id="srvDot"></span><span id="srvLabel">PS5Buddy</span></div>
     <div style="display:flex;gap:5px;align-items:center;flex-wrap:wrap">
       <div class="pill" id="perfPill">-- ms</div>
-      <a class="pill" href="/setup#tuning" style="text-decoration:none;color:#86efac" title="Dostrój głos, kontekst i zachowanie modelu">🎛️ Strojenie</a>
-      <a class="pill" href="/setup#models" style="text-decoration:none;color:#c7d2fe" title="Pobierz lub wybierz modele GGUF">Modele</a>
-      <a class="pill" href="/setup" style="text-decoration:none;color:#93c5fd" title="Kod QR i instrukcja">QR</a>
+      <a class="pill" href="/setup#tuning" style="text-decoration:none;color:#86efac" data-i18n="pill_tuning">🎛️ Tuning</a>
+      <a class="pill" href="/setup#models" style="text-decoration:none;color:#c7d2fe" data-i18n="pill_models">Models</a>
+      <a class="pill" href="/setup" style="text-decoration:none;color:#93c5fd" data-i18n="pill_qr">QR</a>
     </div>
   </div>
 
   <div class="banner" id="httpsBanner">
-    <div><strong>Wymagane HTTPS dla mikrofonu w telefonie.</strong><br>
-    Na iPhonie pobierz jednorazowo certyfikat PS5 (Safari → Ustawienia → Zaufaj), a potem otwórz HTTPS:</div>
-    <a href="/ca.cer" style="background:#38bdf8;margin-right:8px">1. Pobierz certyfikat (iPhone)</a>
-    <a id="httpsLink" href="#">2. Otwórz HTTPS</a>
+    <div><strong data-i18n="https_req">HTTPS is required for smartphone microphone.</strong><br>
+    <span data-i18n="https_ios_hint">On iPhone download the PS5 cert once (Safari → Settings → Trust), then open HTTPS:</span></div>
+    <a href="/ca.cer" style="background:#38bdf8;margin-right:8px" data-i18n="https_btn_cert">1. Download cert (iPhone)</a>
+    <a id="httpsLink" href="#" data-i18n="https_btn_open">2. Open HTTPS</a>
   </div>
 
   <div class="hero">
@@ -164,7 +164,7 @@ inline const char* kHtmlPart2 = R"PS5HTML(<body>
       </div>
     </div>
     <h1 class="contact" id="botName">Haru-4B</h1>
-    <div class="call-sub" id="callSub">PS5Buddy · Gotowy do połączenia</div>
+    <div class="call-sub" id="callSub" data-i18n="ready_to_call">PS5Buddy · Ready to call</div>
     <div class="bars" id="bars">
       <div class="bar"></div><div class="bar"></div><div class="bar"></div><div class="bar"></div>
       <div class="bar"></div><div class="bar"></div><div class="bar"></div><div class="bar"></div><div class="bar"></div>
@@ -173,11 +173,11 @@ inline const char* kHtmlPart2 = R"PS5HTML(<body>
 
   <div class="transcript-card" id="transcriptCard">
     <div class="t-head">
-      <span>Transkrypcja na żywo</span>
-      <span id="audioHint">Telefon · 24 kHz Full-Duplex</span>
+      <span data-i18n="live_transcript">Live Transcript</span>
+      <span id="audioHint" data-i18n="audio_hint">Phone · 24 kHz Full-Duplex</span>
     </div>
     <div class="t-log" id="tLog">
-      <div class="t-empty" id="tEmpty">Naciśnij zieloną słuchawkę poniżej, aby zadzwonić do Haru-4B na Twoim PS5.</div>
+      <div class="t-empty" id="tEmpty" data-i18n="t_empty">Tap the green call button below to call Haru-4B on your PS5.</div>
     </div>
   </div>
 
@@ -186,44 +186,50 @@ inline const char* kHtmlPart2 = R"PS5HTML(<body>
 
     <div class="row-btns" id="inCallActions">
       <div class="ctrl-wrap">
-        <button class="circle-btn" id="btnMute" title="Wycisz mikrofon" aria-label="Wycisz">
+        <button class="circle-btn" id="btnMute" aria-label="Mute">
           <svg id="icoMic" viewBox="0 0 24 24"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg>
         </button>
-        <span class="ctrl-lbl" id="lblMute">Wycisz</span>
+        <span class="ctrl-lbl" id="lblMute" data-i18n="btn_mute">Mute</span>
       </div>
       <div class="ctrl-wrap">
-        <button class="circle-btn" id="btnTv" title="Dźwięk też na telewizorze PS5" aria-label="Głośnik TV">
+        <button class="circle-btn" id="btnTv" aria-label="TV Audio">
           <svg viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="18" x2="12" y2="21"/></svg>
         </button>
-        <span class="ctrl-lbl" id="lblTv">TV: WYŁ</span>
+        <span class="ctrl-lbl" id="lblTv" data-i18n="tv_off">TV: OFF</span>
       </div>
       <div class="ctrl-wrap">
-        <button class="circle-btn active" id="btnSubs" title="Pokaż / powiększ napisy" aria-label="Napisy">
+        <button class="circle-btn active" id="btnSubs" aria-label="Subtitles">
           <svg viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
         </button>
-        <span class="ctrl-lbl" id="lblSubs">Napisy</span>
+        <span class="ctrl-lbl" id="lblSubs" data-i18n="subs_on">Subtitles</span>
       </div>
       <div class="ctrl-wrap">
-        <button class="circle-btn" id="btnReset" title="Wyczyść kontekst i zacznij nową rozmowę" aria-label="Reset kontekstu">
+        <button class="circle-btn" id="btnReset" aria-label="Reset">
           <svg viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>
         </button>
-        <span class="ctrl-lbl" id="lblReset">Reset</span>
+        <span class="ctrl-lbl" id="lblReset" data-i18n="btn_reset">Reset</span>
       </div>
     </div>
 
     <div class="ctrl-wrap">
-      <button class="call-btn green" id="btnCall" aria-label="Zadzwoń">
+      <button class="call-btn green" id="btnCall" aria-label="Call">
         <svg id="icoCall" viewBox="0 0 24 24"><path d="M6.62 10.79a15.05 15.05 0 0 0 6.59 6.59l2.2-2.2a1 1 0 0 1 1.02-.24c1.12.37 2.33.57 3.57.57a1 1 0 0 1 1 1V20a1 1 0 0 1-1 1C10.61 21 3 13.39 3 4a1 1 0 0 1 1-1h3.5a1 1 0 0 1 1 1c0 1.24.2 2.45.57 3.57a1 1 0 0 1-.25 1.02l-2.2 2.2Z"/></svg>
       </button>
-      <span class="ctrl-lbl" id="lblCall">Zadzwoń</span>
+      <span class="ctrl-lbl" id="lblCall" data-i18n="btn_call">Call</span>
     </div>
   </div>
 </div>
+<script>window.__PS5_CONSOLE_LANG__="__PS5BUDDY_UI_LANG__";</script>
+<script src="/i18n.js"></script>
 )PS5HTML";
 
 inline const char* kHtmlPart3 = R"PS5HTML(<script>
 (() => {
   const CFG = { tlsPort: __PS5BUDDY_TLS_PORT__, botName: "__PS5BUDDY_BOT_NAME__" };
+  const I18N = window.PS5_I18N || { t: k => k, applyDom: () => {} };
+  const T = (k, v) => I18N.t(k, v);
+  I18N.applyDom();
+  document.title = T('call_title');
   const $ = id => document.getElementById(id);
   const appEl = $('app'), srvDot = $('srvDot'), srvLabel = $('srvLabel'), perfPill = $('perfPill');
   const httpsBanner = $('httpsBanner'), httpsLink = $('httpsLink');
@@ -244,7 +250,7 @@ inline const char* kHtmlPart3 = R"PS5HTML(<script>
 
   if (!window.isSecureContext && CFG.tlsPort > 0) {
     httpsLink.href = 'https://' + location.hostname + ':' + CFG.tlsPort + '/';
-    httpsLink.textContent = 'Przejdź na HTTPS (:' + CFG.tlsPort + ')';
+    httpsLink.textContent = T('https_go', { port: CFG.tlsPort });
     httpsBanner.classList.add('show');
   }
 
@@ -262,17 +268,17 @@ inline const char* kHtmlPart3 = R"PS5HTML(<script>
     if (state === 'idle') {
       btnCall.className = 'call-btn green';
       icoCall.style.transform = 'rotate(0deg)';
-      lblCall.textContent = 'Zadzwoń';
+      lblCall.textContent = T('btn_call');
       ring1.classList.remove('dialing'); ring2.classList.remove('dialing');
     } else if (state === 'dialing') {
       btnCall.className = 'call-btn red';
       icoCall.style.transform = 'rotate(135deg)';
-      lblCall.textContent = 'Anuluj';
+      lblCall.textContent = T('btn_cancel');
       ring1.classList.add('dialing'); ring2.classList.add('dialing');
     } else {
       btnCall.className = 'call-btn red';
       icoCall.style.transform = 'rotate(135deg)';
-      lblCall.textContent = 'Rozłącz';
+      lblCall.textContent = T('btn_hangup');
       ring1.classList.remove('dialing'); ring2.classList.remove('dialing');
     }
   }
@@ -326,7 +332,8 @@ inline const char* kHtmlPart3 = R"PS5HTML(<script>
       activeAiEl = null; activeAiText = '';
       const d = document.createElement('div');
       d.className = 'msg you';
-      d.innerHTML = '<span class="who">Ty</span>';
+      d.innerHTML = '<span class="who"></span>';
+      d.firstChild.textContent = T('you');
       d.appendChild(document.createTextNode(text.trim()));
       tLog.appendChild(d);
     } else {
@@ -504,9 +511,7 @@ registerProcessor('ps5-mic-proc', Ps5MicProc);
     if (state !== 'idle') return;
     setErr('');
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      setErr(window.isSecureContext
-        ? 'Ta przeglądarka nie obsługuje mikrofonu (getUserMedia).'
-        : 'Mikrofon wymaga HTTPS! Kliknij żółty przycisk HTTPS powyżej.');
+      setErr(window.isSecureContext ? T('err_no_mic') : T('err_https_mic'));
       return;
     }
 
@@ -514,7 +519,7 @@ registerProcessor('ps5-mic-proc', Ps5MicProc);
     state = 'dialing';
     updateCallButton();
     callSub.className = 'call-sub dial';
-    callSub.textContent = 'Dzwonienie do PS5...';
+    callSub.textContent = T('dialing');
 
     try {
       const AC = window.AudioContext || window.webkitAudioContext;
@@ -555,16 +560,16 @@ registerProcessor('ps5-mic-proc', Ps5MicProc);
             try { wakeLock = await navigator.wakeLock.request('screen'); } catch (_) {}
           }
           callSub.className = 'call-sub live';
-          callSub.textContent = '00:00 · Połączono';
+          callSub.textContent = '00:00 · ' + T('connected');
           timerId = setInterval(() => {
             if (state === 'active') {
               const sec = Math.floor((Date.now() - callStartMs) / 1000);
-              const tag = muted ? 'Wyciszono' : (remoteAiRms > 0.008 ? (CFG.botName + ' mówi...') : (localMicRms > 0.015 ? 'Słyszę Cię...' : 'Połączono'));
+              const tag = muted ? T('btn_muted') : (remoteAiRms > 0.008 ? T('speaking', { name: CFG.botName }) : (localMicRms > 0.015 ? T('hearing') : T('connected')));
               callSub.textContent = fmtTime(sec) + ' · ' + tag;
             }
           }, 500);
         } catch (err) {
-          setErr('Błąd audio: ' + err.message);
+          setErr(T('err_audio') + err.message);
           endCall(false);
         }
       };
@@ -587,13 +592,11 @@ registerProcessor('ps5-mic-proc', Ps5MicProc);
         }
       };
 
-      ws.onerror = () => { setErr('Błąd połączenia WebSocket z PS5.'); };
+      ws.onerror = () => { setErr(T('err_ws')); };
       ws.onclose = () => { if (state !== 'idle') endCall(false); };
     } catch (err) {
       stopRingTone();
-      setErr(err.name === 'NotAllowedError'
-        ? 'Odmówiono dostępu do mikrofonu. Zezwól przeglądarce na mikrofon.'
-        : ('Nie udało się połączyć: ' + err.message));
+      setErr(err.name === 'NotAllowedError' ? T('err_denied') : (T('err_conn') + err.message));
       endCall(false);
     }
   }
@@ -621,16 +624,16 @@ registerProcessor('ps5-mic-proc', Ps5MicProc);
     avatar.className = 'avatar';
     updateCallButton();
     callSub.className = 'call-sub';
-    callSub.textContent = dur ? ('Rozmowa zakończona · ' + dur) : 'PS5Buddy · Gotowy do połączenia';
+    callSub.textContent = dur ? T('call_ended', { dur }) : T('ready_to_call');
   }
 
   function applySrvState(st) {
     if (st === 'READY') {
-      srvDot.className = 'dot ok'; srvLabel.textContent = 'PS5 · Gotowy';
+      srvDot.className = 'dot ok'; srvLabel.textContent = T('srv_ready');
     } else if (st === 'CONNECTING') {
-      srvDot.className = 'dot warn'; srvLabel.textContent = 'Ładowanie modelu...';
+      srvDot.className = 'dot warn'; srvLabel.textContent = T('srv_loading');
     } else {
-      srvDot.className = 'dot err'; srvLabel.textContent = 'Rozłączony';
+      srvDot.className = 'dot err'; srvLabel.textContent = T('srv_off');
     }
   }
 
@@ -643,7 +646,7 @@ registerProcessor('ps5-mic-proc', Ps5MicProc);
       applySrvState(d.state);
       if (d.avg_ms > 0) perfPill.textContent = 'PS5 GPU · ' + d.avg_ms.toFixed(1) + ' ms';
     } catch (_) {
-      srvDot.className = 'dot err'; srvLabel.textContent = 'Brak połączenia';
+      srvDot.className = 'dot err'; srvLabel.textContent = T('srv_noconn');
     }
   }
   pollStatus();
@@ -679,13 +682,13 @@ registerProcessor('ps5-mic-proc', Ps5MicProc);
   btnMute.addEventListener('click', () => {
     muted = !muted;
     btnMute.classList.toggle('danger-on', muted);
-    lblMute.textContent = muted ? 'Wyciszony' : 'Wycisz';
+    lblMute.textContent = muted ? T('btn_muted') : T('btn_mute');
     sendJson({ type: 'mute', muted });
   });
   btnTv.addEventListener('click', () => {
     tvAudio = !tvAudio;
     btnTv.classList.toggle('active', tvAudio);
-    lblTv.textContent = tvAudio ? 'TV: WŁ' : 'TV: WYŁ';
+    lblTv.textContent = tvAudio ? T('tv_on') : T('tv_off');
     sendJson({ type: 'tv_audio', enabled: tvAudio });
   });
   btnSubs.addEventListener('click', () => {
@@ -693,7 +696,7 @@ registerProcessor('ps5-mic-proc', Ps5MicProc);
     tCard.classList.toggle('hidden', subsMode === 0);
     appEl.classList.toggle('transcript-expanded', subsMode === 2);
     btnSubs.classList.toggle('active', subsMode !== 0);
-    lblSubs.textContent = subsMode === 2 ? 'Duże' : (subsMode === 1 ? 'Napisy' : 'Ukryte');
+    lblSubs.textContent = subsMode === 2 ? T('subs_big') : (subsMode === 1 ? T('subs_on') : T('subs_off'));
   });
   btnReset.addEventListener('click', async () => {
     if (ws && ws.readyState === WebSocket.OPEN) {
@@ -702,7 +705,8 @@ registerProcessor('ps5-mic-proc', Ps5MicProc);
       try { await fetch('/api/tuning/reset', { method: 'POST' }); } catch (_) {}
     }
     activeAiEl = null; activeAiText = '';
-    tLog.innerHTML = '<div class="t-empty">Nowa rozmowa — kontekst wyczyszczony.</div>';
+    tLog.innerHTML = '<div class="t-empty"></div>';
+    tLog.firstChild.textContent = T('t_reset');
     setErr('');
   });
 })();
@@ -711,21 +715,22 @@ registerProcessor('ps5-mic-proc', Ps5MicProc);
 </html>
 )PS5HTML";
 
-inline std::string build_web_call_html(const std::string& bot_name, uint16_t tls_port) {
+inline std::string build_web_call_html(const std::string& bot_name, uint16_t tls_port, const std::string& ui_lang = {}) {
     std::string html;
-    html.reserve(20000);
+    html.reserve(22000);
     html += kHtmlPart1;
     html += kHtmlPart2;
     html += kHtmlPart3;
     html += kHtmlPart4;
 
-    const std::string tls_token = "__PS5BUDDY_TLS_PORT__";
-    const size_t p1 = html.find(tls_token);
-    if (p1 != std::string::npos) {
-        html.replace(p1, tls_token.size(), std::to_string(tls_port));
-    }
+    auto replace_all = [&](const std::string& tok, const std::string& val) {
+        size_t pos = 0;
+        while ((pos = html.find(tok, pos)) != std::string::npos) {
+            html.replace(pos, tok.size(), val);
+            pos += val.size();
+        }
+    };
 
-    // Escape bot_name safely for JS double-quoted string
     std::string safe_bot;
     for (char c : bot_name) {
         if (c == '\\' || c == '"' || c == '<' || c == '>') continue;
@@ -733,11 +738,15 @@ inline std::string build_web_call_html(const std::string& bot_name, uint16_t tls
     }
     if (safe_bot.empty()) safe_bot = "Haru-4B";
 
-    const std::string bot_token = "__PS5BUDDY_BOT_NAME__";
-    const size_t p2 = html.find(bot_token);
-    if (p2 != std::string::npos) {
-        html.replace(p2, bot_token.size(), safe_bot);
+    std::string safe_lang;
+    for (char c : ui_lang) {
+        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '-') safe_lang.push_back(c);
     }
+
+    replace_all("__PS5BUDDY_TLS_PORT__", std::to_string(tls_port));
+    replace_all("__PS5BUDDY_BOT_NAME__", safe_bot);
+    replace_all("__PS5BUDDY_UI_LANG__", safe_lang);
+    replace_all("__PS5BUDDY_UI_LANG_ATTR__", safe_lang.empty() ? "en" : safe_lang);
     return html;
 }
 

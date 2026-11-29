@@ -29,6 +29,8 @@ No cloud accounts, no subscriptions, and no voice data ever leaves your local Wi
   - **1-Tap Presets:** *Stable (Recommended)*, *Gaming Buddy*, *Quiet Listener*, and *Lively*, plus instant manual conversation reset.
   - **Voice Lock (Prevents Voice Drift):** record a 6-second reference voice directly from your phone browser (or upload a `.wav` / `.voice.gguf`), pin a fixed sampling `seed`, and adjust `guidance_scale` (`1.0–2.0`).
   - **Longer Context & Anti-Self-Talk:** 10-minute default KV-cache window (`max_seconds` tunable `1–30 min`), disabled silent auto-reset, tunable `eop_bias`, `backchannel`, Noise Gate, VAD threshold, AI echo-guard (`barge-in`), and AGC gain cap — plus full character card & sampling controls (`temperature`, `top_k`, `top_p`), all persisted in `models.cfg`.
+- **Automatic PS5 Console Language Localization (11 UI Languages):**
+  - Reads the PS5 system language natively via `sceSystemServiceParamGetInt(SCE_SYSTEM_SERVICE_PARAM_ID_LANG)` in `pw_runner.bin` (and `GetUserDefaultUILanguage()` on Windows PC), automatically adapting the **TV HUD**, **Phone Setup / Models / Tuning / QR UI**, **Phone Call dialer** (`EN`, `PL`, `DE`, `ES`, `FR`, `IT`, `PT`, `RU`, `JA`, `KO`, `ZH`), and initial `Haru-4B` model language on first launch.
 - **Measured Performance on Real PlayStation 5 Hardware (`Vulkan0 igpu PS5`)**
   - **`Haru-4B-Q8_0.gguf`:** loads in **~5.3–5.5 s**, runs at **`~42–46 ms/frame`** (real-time budget is **133.3 ms** — **~3× faster than real-time**).
   - **`Qwen3-ASR-0.6B` (CPU, 4 low-priority threads):** loads in **1.06 s** with zero GPU contention against Haru-4B.
@@ -86,7 +88,7 @@ DualSense Mic / PS5M UDP (:24001) ─┴──► VoiceDaemon (24 kHz mono, 133.
 
 ## Building from Source
 
-### Windows (`ps5buddy.exe` + 18 C++17 unit & integration tests)
+### Windows (`ps5buddy.exe` + 19 C++17 unit & integration tests)
 
 ```powershell
 cmake -S . -B build -A x64
