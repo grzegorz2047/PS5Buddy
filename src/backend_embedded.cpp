@@ -411,6 +411,7 @@ struct SpeechApi {
     speech_status (*load_params_new)(speech_load_params**) = nullptr;
     void (*load_params_free)(speech_load_params*) = nullptr;
     speech_status (*load_params_set_device)(speech_load_params*, const char*) = nullptr;
+    speech_status (*load_params_set_threads)(speech_load_params*, int) = nullptr;
     speech_status (*load_params_set_warmup)(speech_load_params*, int) = nullptr;
 
     speech_status (*model_load)(const char*, const speech_load_params*, speech_model**) = nullptr;
@@ -520,7 +521,8 @@ struct SpeechApi {
             load_sym("speech_dialogue_free", dialogue_free) &&
             load_sym("speech_dialogue_push", dialogue_push);
 
-        // Optional ASR symbols for live user speech transcription alongside Haru-4B
+        // Optional ASR & threading symbols for live user speech transcription alongside Haru-4B
+        (void)load_sym("speech_load_params_set_threads", load_params_set_threads);
         (void)load_sym("speech_request_set_audio", request_set_audio);
         (void)load_sym("speech_transcribe", transcribe);
         (void)load_sym("speech_request_result", request_result);
@@ -627,10 +629,32 @@ public:
                 s = std::tanh(s * agc_gain_ * 1.05f) * 0.94f;
             }
         }
+        // Chrome's WebRTC noiseSuppression hard-gates silence to exact 0.000000; add imperceptible -66 dB
+        // natural room-floor dither so Haru-4B's audio encoder never locks onto synthetic digital-zero vectors.
+        if (rms < 0.0003f) {
+            for (float& s : f32) {
+                dither_rng_ = dither_rng_ * 1664525u + 1013904223u;
+                const float r = (static_cast<float>(dither_rng_ >> 9) * (1.0f / 8388608.0f)) - 0.5f;
+                s += r * 0.0005f;
+            }
+        }
 
         // Feed optional companion Qwen3-ASR utterance buffer for live "You:" HUD transcription
         if (asr_ready_.load(std::memory_order_relaxed)) {
             feed_asr_vad_frame(f32, speech_detected || rms >= 0.008f);
+        }
+
+        // If Haru-4B sat in >22s of total silence (neither user nor AI spoke) and the user starts speaking
+        // now, rotate a fresh dialogue session automatically so the KV-cache isn't stuck predicting silence.
+        if (speech_detected || rms >= 0.012f) {
+            if (idle_quiet_frames_.load(std::memory_order_relaxed) >= 165) {
+                idle_quiet_frames_.store(0, std::memory_order_relaxed);
+                reset_session();
+            } else {
+                idle_quiet_frames_.store(0, std::memory_order_relaxed);
+            }
+        } else {
+            idle_quiet_frames_.fetch_add(1, std::memory_order_relaxed);
         }
 
         {
@@ -643,6 +667,11 @@ public:
         }
         queue_cv_.notify_one();
         return true;
+    }
+
+    void reset_session() override {
+        reset_requested_.store(true, std::memory_order_release);
+        queue_cv_.notify_all();
     }
 
     void on_memory_pressure(bool low_memory) override {
@@ -710,6 +739,9 @@ private:
             return 1; // Cancel
         }
         if (text && *text && self->on_text_out_) {
+            if (text[0] != ' ' || text[1] != '\0') {
+                self->idle_quiet_frames_.store(0, std::memory_order_relaxed);
+            }
             self->on_text_out_(std::string(text));
         }
         if (samples && n_samples > 0 && self->on_audio_out_) {
@@ -838,13 +870,30 @@ private:
                 continue;
             }
 
+            if (reset_requested_.exchange(false, std::memory_order_acq_rel)) {
+                {
+                    std::lock_guard<std::mutex> lock(queue_mutex_);
+                    in_queue_.clear();
+                }
+                agc_gain_ = 1.0f;
+                idle_quiet_frames_.store(0, std::memory_order_relaxed);
+                std::printf("[PS5Buddy][Embedded] Starting fresh Haru-4B dialogue session...\n");
+                std::fflush(stdout);
+                if (!start_dialogue_session()) {
+                    set_state(BackendState::Disconnected);
+                    break;
+                }
+                continue;
+            }
+
             std::vector<float> frame;
             {
                 std::unique_lock<std::mutex> lock(queue_mutex_);
                 queue_cv_.wait_for(lock, std::chrono::milliseconds(50), [this]() {
-                    return !running_.load() || low_memory_.load() || !in_queue_.empty();
+                    return !running_.load() || low_memory_.load() ||
+                           reset_requested_.load(std::memory_order_acquire) || !in_queue_.empty();
                 });
-                if (!running_.load() || low_memory_.load()) continue;
+                if (!running_.load() || low_memory_.load() || reset_requested_.load(std::memory_order_acquire)) continue;
                 if (in_queue_.empty()) continue;
                 frame = std::move(in_queue_.front());
                 in_queue_.pop_front();
@@ -941,10 +990,17 @@ private:
         }
         if (!running_.load()) return;
 
+        // Keep companion CPU ASR at lower thread count & priority so it never starves Haru-4B Vulkan frames
+#if defined(_WIN32)
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+#endif
         speech_load_params* params = nullptr;
         if (api_.load_params_new(&params) != kSpeechOk) return;
         const std::string dev = cfg_.asr_device.empty() ? "cpu" : cfg_.asr_device;
         (void)api_.load_params_set_device(params, dev.c_str());
+        if (api_.load_params_set_threads) {
+            (void)api_.load_params_set_threads(params, 4);
+        }
         (void)api_.load_params_set_warmup(params, 0);
 
         std::printf("[PS5Buddy][ASR] Loading companion '%s' on %s for live user transcription...\n",
@@ -1026,10 +1082,13 @@ private:
 
     std::atomic<bool> running_{false};
     std::atomic<bool> low_memory_{false};
+    std::atomic<bool> reset_requested_{false};
     std::atomic<bool> asr_ready_{false};
+    std::atomic<uint64_t> idle_quiet_frames_{0};
     std::atomic<BackendState> state_{BackendState::Disconnected};
     std::atomic<double> avg_ms_{0.0};
     float agc_gain_ = 1.0f;
+    uint32_t dither_rng_ = 0x9E3779B9u;
 
     std::mutex queue_mutex_;
     std::condition_variable queue_cv_;

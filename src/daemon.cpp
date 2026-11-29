@@ -340,6 +340,9 @@ void VoiceDaemon::on_web_call_state(bool active, const std::string& peer_ip) {
     if (active) {
         last_web_audio_ms_.store(steady_now_ms(), std::memory_order_relaxed);
         web_capture_ring_.clear();
+        if (backend_) {
+            backend_->reset_session();
+        }
         if (hud_) {
             hud_->set_status_line("Phone call connected from " + peer_ip);
         }

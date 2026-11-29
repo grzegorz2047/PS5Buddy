@@ -14,7 +14,8 @@
 --hud-fullscreen
 --speak-first
 --lang en
---eop-bias 0.45
+--temperature 0.65
+--eop-bias 0.90
 --max-seconds 180
 --max-rss-mb 10240
 --min-free-mb 512

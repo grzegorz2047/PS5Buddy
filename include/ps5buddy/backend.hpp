@@ -43,6 +43,10 @@ public:
     // Local backend releases the 4.5-7 GB model immediately; remote backend stays lightweight.
     virtual void on_memory_pressure(bool low_memory) = 0;
 
+    // Resets the active dialogue KV-cache cleanly without reloading the model (~50 ms).
+    // Called when a fresh browser phone call connects so Haru-4B greets and responds immediately.
+    virtual void reset_session() {}
+
     virtual BackendState state() const noexcept = 0;
     virtual double last_avg_ms() const noexcept { return 0.0; }
     virtual std::string name() const = 0;

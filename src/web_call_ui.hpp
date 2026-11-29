@@ -334,6 +334,9 @@ inline const char* kHtmlPart3 = R"PS5HTML(<script>
 
   function scheduleAiPcm(arrayBuf) {
     if (!audioCtx || state !== 'active') return;
+    if (audioCtx.state === 'suspended') {
+      audioCtx.resume().catch(() => {});
+    }
     const i16 = new Int16Array(arrayBuf);
     if (i16.length === 0) return;
     const f32 = new Float32Array(i16.length);
@@ -517,6 +520,9 @@ registerProcessor('ps5-mic-proc', Ps5MicProc);
 
       ws.onopen = async () => {
         try {
+          if (audioCtx && audioCtx.state === 'suspended') {
+            await audioCtx.resume();
+          }
           await setupMicPipeline(mediaStream);
           if (state !== 'dialing') { endCall(false); return; }
           await new Promise(r => setTimeout(r, 420));
