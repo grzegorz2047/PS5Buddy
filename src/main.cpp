@@ -48,6 +48,10 @@ void print_usage(const char* prog) {
         "  --speak-first                  Have Haru-4B open the conversation\n"
         "  --hud                          Show native Win32 GDI live transcription window (PS5 TV / PC)\n"
         "  --hud-fullscreen               Run HUD borderless fullscreen (1920x1080 on PS5)\n"
+        "  --web-port <port>              Enable Browser Phone Call HTTP/WS server (e.g. 8765)\n"
+        "  --web-tls-port <port>          Enable native Browser Phone Call HTTPS/WSS server (e.g. 8443)\n"
+        "  --web-cert <path>              PEM certificate for --web-tls-port (default: server.crt)\n"
+        "  --web-key <path>               PEM private key for --web-tls-port (default: server.key)\n"
         "  --idle-unload <sec>            Unload local model after idle seconds (default: 120, 0=off)\n"
         "  --mic-udp <port>               Receive DualSense mic via PS5M UDP packets (e.g. 24001 on PS5)\n"
         "  --log-file <path>              Redirect stdout/stderr to log file (e.g. C:\\PS5Buddy\\ps5buddy.log)\n"
@@ -169,6 +173,14 @@ int main(int argc, char** argv) {
         } else if (arg == "--hud-fullscreen") {
             cfg.enable_hud = true;
             cfg.hud_fullscreen = true;
+        } else if (arg == "--web-port") {
+            cfg.web_port = static_cast<uint16_t>(std::atoi(need_val("--web-port")));
+        } else if (arg == "--web-tls-port") {
+            cfg.web_tls_port = static_cast<uint16_t>(std::atoi(need_val("--web-tls-port")));
+        } else if (arg == "--web-cert") {
+            cfg.web_cert_path = need_val("--web-cert");
+        } else if (arg == "--web-key") {
+            cfg.web_key_path = need_val("--web-key");
         } else if (arg == "--idle-unload") {
             cfg.local_idle_unload_sec = std::atoi(need_val("--idle-unload"));
         } else if (arg == "--asr-host") {

@@ -226,6 +226,33 @@ std::vector<uint8_t> encode_ws_client_frame(WsOpcode opcode,
     return frame;
 }
 
+std::vector<uint8_t> encode_ws_server_frame(WsOpcode opcode,
+                                            const uint8_t* payload,
+                                            size_t len) {
+    std::vector<uint8_t> frame;
+    frame.reserve(len + 10);
+
+    frame.push_back(static_cast<uint8_t>(0x80u | static_cast<uint8_t>(opcode))); // FIN=1
+    if (len < 126) {
+        frame.push_back(static_cast<uint8_t>(len)); // MASK=0
+    } else if (len <= 0xFFFFu) {
+        frame.push_back(126u);
+        frame.push_back(static_cast<uint8_t>((len >> 8) & 0xFFu));
+        frame.push_back(static_cast<uint8_t>(len & 0xFFu));
+    } else {
+        frame.push_back(127u);
+        const uint64_t len64 = static_cast<uint64_t>(len);
+        for (int shift = 56; shift >= 0; shift -= 8) {
+            frame.push_back(static_cast<uint8_t>((len64 >> shift) & 0xFFu));
+        }
+    }
+
+    if (len > 0 && payload) {
+        frame.insert(frame.end(), payload, payload + len);
+    }
+    return frame;
+}
+
 int parse_ws_frame(const uint8_t* buffer, size_t len, WsFrame& out_frame) {
     if (!buffer || len < 2) {
         return 0;

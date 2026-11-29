@@ -182,11 +182,12 @@ struct HudWindow::Impl {
 
         // Status pill on top-right
         RECT pill = {hdr.right - 330, hdr.top + 18, hdr.right - 20, hdr.bottom - 18};
-        const COLORREF scol = state_color(s.state);
+        const COLORREF scol = s.phone_call_active ? RGB(34, 197, 94) : state_color(s.state);
         fill_rounded_panel(dc, pill, RGB(16, 22, 34), scol, 24);
         SelectObject(dc, font_badge);
         SetTextColor(dc, scol);
-        DrawTextW(dc, state_label(s.state), -1, &pill, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        DrawTextW(dc, s.phone_call_active ? L"PHONE CALL LIVE" : state_label(s.state),
+                  -1, &pill, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
         // 2. Audio Meters row (MIC IN | HARU-4B OUT)
         const int meters_top = hdr.bottom + 20;
@@ -200,7 +201,9 @@ struct HudWindow::Impl {
                       s.muted ? L"MUTED" : (s.mic_voice ? L"VOICE" : L"IDLE"), s.mic_rms);
         draw_meter(dc, mic_r, s.muted ? 0.0f : s.mic_rms,
                    s.muted ? RGB(231, 76, 60) : (s.mic_voice ? RGB(46, 204, 113) : RGB(52, 152, 219)),
-                   font_badge, L"MIC INPUT (UDP :24001)", mic_badge);
+                   font_badge,
+                   s.phone_call_active ? L"PHONE CALL MIC (BROWSER)" : L"MIC INPUT (UDP :24001)",
+                   mic_badge);
 
         wchar_t ai_badge[64];
         std::swprintf(ai_badge, 64, L"%ls  (%.3f)",
@@ -272,14 +275,19 @@ struct HudWindow::Impl {
         fill_rounded_panel(dc, foot, RGB(18, 24, 38), RGB(40, 52, 76), 12);
         SelectObject(dc, font_meta);
         SetTextColor(dc, RGB(165, 185, 215));
-        wchar_t footer_txt[256];
-        std::swprintf(footer_txt, 256,
-                      L"Frames tx=%llu  rx=%llu   |   GPU %.1f ms/frame (budget 133.3 ms)   |   Host RSS %.1f MB   |   %ls",
+        wchar_t footer_txt[320];
+        const std::string right_info = !s.phone_url.empty()
+            ? (s.phone_call_active
+                   ? ("Phone Call: " + s.phone_peer + "  (" + s.phone_url + ")")
+                   : ("Phone Call: " + s.phone_url))
+            : status_msg;
+        std::swprintf(footer_txt, 320,
+                      L"Frames tx=%llu  rx=%llu   |   GPU %.1f ms/frame   |   RSS %.1f MB   |   %ls",
                       static_cast<unsigned long long>(s.frames_sent),
                       static_cast<unsigned long long>(s.frames_received),
                       s.avg_ms_per_frame,
                       s.rss_mb,
-                      utf8_to_wide(status_msg).c_str());
+                      utf8_to_wide(right_info).c_str());
         RECT foot_in = {foot.left + 20, foot.top + 8, foot.right - 20, foot.bottom - 8};
         DrawTextW(dc, footer_txt, -1, &foot_in, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 

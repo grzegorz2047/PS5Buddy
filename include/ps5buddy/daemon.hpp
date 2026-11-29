@@ -8,6 +8,7 @@
 #include "ps5buddy/resampler.hpp"
 #include "ps5buddy/ring_buffer.hpp"
 #include "ps5buddy/vad.hpp"
+#include "ps5buddy/web_call_server.hpp"
 
 #include <atomic>
 #include <cstdint>
@@ -64,6 +65,8 @@ private:
     void on_backend_audio(const int16_t* pcm24k_mono, size_t sample_count);
     void on_backend_text(const std::string& text);
     void on_backend_state(BackendState st);
+    void on_web_phone_audio(const int16_t* pcm24k_mono, size_t sample_count);
+    void on_web_call_state(bool active, const std::string& peer_ip);
 
     void worker_loop();
     void sync_dualsense_led();
@@ -71,12 +74,14 @@ private:
     DaemonConfig cfg_;
     std::unique_ptr<IAudioDevice> audio_;
     std::unique_ptr<IDialogueBackend> backend_;
+    std::unique_ptr<WebCallServer> web_server_;
     HudWindow* hud_ = nullptr;
     DualSenseHid dualsense_;
 
     // Pre-allocated lock-free ring buffers (~1.5s of audio each -> < 300 KB total RAM)
     SpscRingBuffer<int16_t> capture_ring_;
     SpscRingBuffer<int16_t> playback_ring_;
+    SpscRingBuffer<int16_t> web_capture_ring_;
 
     AudioResampler capture_resampler_;
     AudioResampler playback_resampler_;
@@ -86,6 +91,9 @@ private:
     std::atomic<bool> muted_{false};
     std::atomic<bool> ai_speaking_{false};
     std::atomic<bool> playback_primed_{false};
+    std::atomic<bool> web_call_active_{false};
+    std::atomic<bool> web_tv_audio_{false};
+    std::atomic<uint64_t> last_web_audio_ms_{0};
     int playback_empty_streak_ = 0;
     int16_t last_play_sample_ = 0;
     std::atomic<BackendState> backend_state_{BackendState::Disconnected};

@@ -27,6 +27,12 @@ float compute_pcm_rms(const int16_t* pcm, size_t count) {
     return static_cast<float>(std::sqrt(sum_sq / static_cast<double>(count)) / 32768.0);
 }
 
+uint64_t steady_now_ms() {
+    return static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count());
+}
+
 const char* backend_state_str(BackendState st) {
     switch (st) {
         case BackendState::Disconnected:     return "DISCONNECTED";
@@ -43,6 +49,7 @@ VoiceDaemon::VoiceDaemon(DaemonConfig cfg)
     : cfg_(std::move(cfg))
     , capture_ring_(compute_ring_samples(cfg_.hw_sample_rate, cfg_.hw_capture_channels, 8))
     , playback_ring_(compute_ring_samples(cfg_.hw_sample_rate, cfg_.hw_playback_channels, 20))
+    , web_capture_ring_(kHaruSampleRate * 2)
     , capture_resampler_(cfg_.hw_sample_rate, cfg_.hw_capture_channels, kHaruSampleRate, kHaruChannels)
     , playback_resampler_(kHaruSampleRate, kHaruChannels, cfg_.hw_sample_rate, cfg_.hw_playback_channels)
     , vad_(cfg_.vad_energy_threshold, cfg_.vad_barge_in_multiplier, cfg_.vad_hangover_frames) {
@@ -75,7 +82,10 @@ bool VoiceDaemon::start() {
 
     capture_ring_.clear();
     playback_ring_.clear();
+    web_capture_ring_.clear();
     playback_primed_.store(false);
+    web_call_active_.store(false);
+    web_tv_audio_.store(false);
     playback_empty_streak_ = 0;
     last_play_sample_ = 0;
     capture_resampler_.reset();
@@ -124,6 +134,31 @@ bool VoiceDaemon::start() {
                 backend_->name().c_str(),
                 muted_.load() ? "yes" : "no");
 
+    if (cfg_.web_port > 0 || cfg_.web_tls_port > 0) {
+        web_server_ = std::make_unique<WebCallServer>();
+        WebCallConfig wcfg{};
+        wcfg.http_port = cfg_.web_port;
+        wcfg.https_port = cfg_.web_tls_port;
+        wcfg.cert_path = cfg_.web_cert_path;
+        wcfg.key_path = cfg_.web_key_path;
+        wcfg.bot_name = (cfg_.backend_mode == BackendMode::Cascade) ? "PS5Buddy" : "Haru-4B";
+
+        WebCallCallbacks wcbs{};
+        wcbs.on_phone_audio = [this](const int16_t* pcm, size_t n) { on_web_phone_audio(pcm, n); };
+        wcbs.on_call_state = [this](bool active, const std::string& ip) { on_web_call_state(active, ip); };
+        wcbs.on_mute_changed = [this](bool muted) { set_muted(muted); };
+        wcbs.on_tv_audio_changed = [this](bool enabled) {
+            web_tv_audio_.store(enabled, std::memory_order_relaxed);
+            std::printf("[PS5Buddy][WebCall] PS5 TV speaker during call: %s\n", enabled ? "ON" : "OFF (private)");
+            std::fflush(stdout);
+        };
+
+        if (!web_server_->start(wcfg, std::move(wcbs))) {
+            std::printf("[PS5Buddy][WebCall] WARN: Failed to start browser phone call server\n");
+            web_server_.reset();
+        }
+    }
+
     worker_thread_ = std::thread([this]() { worker_loop(); });
     return true;
 }
@@ -131,6 +166,10 @@ bool VoiceDaemon::start() {
 void VoiceDaemon::stop() {
     if (!running_.exchange(false)) {
         return;
+    }
+    if (web_server_) {
+        web_server_->stop();
+        web_server_.reset();
     }
     if (worker_thread_.joinable()) {
         worker_thread_.join();
@@ -229,6 +268,11 @@ void VoiceDaemon::on_hw_playback(int16_t* frames, size_t frame_count) {
     if (playback_ring_.available_read() == 0) {
         ai_speaking_.store(false, std::memory_order_relaxed);
     }
+
+    // Keep PS5 TV/HDMI speakers silent during a private browser phone call to prevent acoustic echo
+    if (web_call_active_.load(std::memory_order_relaxed) && !web_tv_audio_.load(std::memory_order_relaxed)) {
+        std::memset(frames, 0, wanted * sizeof(int16_t));
+    }
 }
 
 void VoiceDaemon::on_backend_audio(const int16_t* pcm24k_mono, size_t sample_count) {
@@ -239,6 +283,10 @@ void VoiceDaemon::on_backend_audio(const int16_t* pcm24k_mono, size_t sample_cou
     last_ai_rms_.store(rms, std::memory_order_relaxed);
     if (rms > 0.004f) {
         ai_speaking_.store(true, std::memory_order_relaxed);
+    }
+
+    if (web_server_ && web_call_active_.load(std::memory_order_relaxed)) {
+        web_server_->broadcast_audio(pcm24k_mono, sample_count);
     }
 
     const size_t max_out_frames =
@@ -261,16 +309,48 @@ void VoiceDaemon::on_backend_text(const std::string& text) {
         if (hud_) {
             hud_->append_transcript_token("You", user_txt);
         }
+        if (web_server_) {
+            web_server_->broadcast_transcript("You", user_txt);
+        }
         return;
     }
     // speech.cpp emits " " or "." on silent/pause frames; print actual spoken tokens cleanly
     if (!text.empty() && text != " " && text != ".") {
         const char* tag = (cfg_.backend_mode == BackendMode::Cascade) ? "[PS5Buddy]" : "[Haru-4B]";
+        const char* speaker = (cfg_.backend_mode == BackendMode::Cascade) ? "PS5Buddy" : "Haru-4B";
         std::printf("%s%s\n", tag, text.c_str());
         std::fflush(stdout);
         if (hud_) {
-            hud_->append_transcript_token(
-                (cfg_.backend_mode == BackendMode::Cascade) ? "PS5Buddy" : "Haru-4B", text);
+            hud_->append_transcript_token(speaker, text);
+        }
+        if (web_server_) {
+            web_server_->broadcast_transcript(speaker, text);
+        }
+    }
+}
+
+void VoiceDaemon::on_web_phone_audio(const int16_t* pcm24k_mono, size_t sample_count) {
+    if (!pcm24k_mono || sample_count == 0) return;
+    last_web_audio_ms_.store(steady_now_ms(), std::memory_order_relaxed);
+    web_capture_ring_.push(pcm24k_mono, sample_count);
+}
+
+void VoiceDaemon::on_web_call_state(bool active, const std::string& peer_ip) {
+    web_call_active_.store(active, std::memory_order_release);
+    if (active) {
+        last_web_audio_ms_.store(steady_now_ms(), std::memory_order_relaxed);
+        web_capture_ring_.clear();
+        if (hud_) {
+            hud_->set_status_line("Phone call connected from " + peer_ip);
+        }
+    } else {
+        web_capture_ring_.clear();
+        muted_.store(cfg_.start_muted, std::memory_order_relaxed);
+        if (hud_) {
+            const std::string url = web_server_ ? web_server_->advertised_url() : std::string{};
+            hud_->set_status_line(url.empty()
+                                      ? "Listening on UDP :24001 - speak naturally in English!"
+                                      : ("Ready | Phone call: " + url));
         }
     }
 }
@@ -282,7 +362,12 @@ void VoiceDaemon::on_backend_state(BackendState st) {
     }
     if (hud_) {
         if (st == BackendState::Connecting) hud_->set_status_line("Loading Haru-4B onto PS5 RADV Vulkan0...");
-        else if (st == BackendState::Ready) hud_->set_status_line("Listening on UDP :24001 - speak naturally in English!");
+        else if (st == BackendState::Ready) {
+            const std::string url = web_server_ ? web_server_->advertised_url() : std::string{};
+            hud_->set_status_line(url.empty()
+                                      ? "Listening on UDP :24001 - speak naturally in English!"
+                                      : ("Ready | Phone call: " + url));
+        }
         else if (st == BackendState::StandbyLowMemory) hud_->set_status_line("Standby (low system RAM)");
         else hud_->set_status_line("Backend disconnected");
     }
@@ -308,6 +393,7 @@ void VoiceDaemon::worker_loop() {
     const size_t chunk_hw_frames = std::max<size_t>(256, cfg_.hw_sample_rate / 50); // 20 ms chunks
     std::vector<int16_t> hw_scratch(chunk_hw_frames * cfg_.hw_capture_channels, 0);
     std::vector<int16_t> mono24_scratch(chunk_hw_frames * 2 + 64, 0);
+    std::vector<int16_t> web24_scratch(960, 0);
     std::vector<int16_t> haru_accum;
     haru_accum.reserve(kHaruFrameSamples * 3);
     const std::vector<int16_t> silence_frame(kHaruFrameSamples, 0);
@@ -315,6 +401,7 @@ void VoiceDaemon::worker_loop() {
     auto last_watchdog = std::chrono::steady_clock::now();
     auto last_telemetry = last_watchdog;
     auto last_hud_sync = last_watchdog;
+    auto next_web_idle_tick = last_watchdog;
     bool low_mem_reported = false;
 
     while (running_.load()) {
@@ -323,15 +410,17 @@ void VoiceDaemon::worker_loop() {
             toggle_mute();
         }
 
-        // 2. Drain captured hardware audio & resample to Haru-4B native 24 kHz mono
+        // 2. Drain captured audio (arbitrate cleanly between active Browser Phone Call vs DualSense/UDP mic)
         bool did_work = false;
+        const bool phone_active = web_call_active_.load(std::memory_order_acquire);
+
         const size_t avail_samples = capture_ring_.available_read();
         const size_t avail_frames = avail_samples / cfg_.hw_capture_channels;
         if (avail_frames > 0) {
             const size_t take_frames = std::min(avail_frames, chunk_hw_frames);
             const size_t popped = capture_ring_.pop(hw_scratch.data(), take_frames * cfg_.hw_capture_channels);
             const size_t actual_frames = popped / cfg_.hw_capture_channels;
-            if (actual_frames > 0) {
+            if (!phone_active && actual_frames > 0) {
                 const size_t out_24k = capture_resampler_.process(
                     hw_scratch.data(), actual_frames, mono24_scratch.data(), mono24_scratch.size());
                 if (out_24k > 0) {
@@ -341,6 +430,34 @@ void VoiceDaemon::worker_loop() {
                 }
                 did_work = true;
             }
+        }
+
+        if (phone_active) {
+            const size_t web_avail = web_capture_ring_.available_read();
+            if (web_avail > 0) {
+                const size_t take = std::min<size_t>(web_avail, web24_scratch.size());
+                const size_t got = web_capture_ring_.pop(web24_scratch.data(), take);
+                if (got > 0) {
+                    haru_accum.insert(haru_accum.end(),
+                                      web24_scratch.begin(),
+                                      web24_scratch.begin() + static_cast<std::ptrdiff_t>(got));
+                    next_web_idle_tick = std::chrono::steady_clock::now() + std::chrono::milliseconds(260);
+                    did_work = true;
+                }
+            } else {
+                const auto now_w = std::chrono::steady_clock::now();
+                if (now_w >= next_web_idle_tick) {
+                    // Pace 20 ms silence chunks at strict 1.0x if phone browser pauses briefly
+                    haru_accum.insert(haru_accum.end(), 480, int16_t{0});
+                    next_web_idle_tick += std::chrono::milliseconds(20);
+                    if (now_w - next_web_idle_tick > std::chrono::milliseconds(100)) {
+                        next_web_idle_tick = now_w;
+                    }
+                    did_work = true;
+                }
+            }
+        } else if (web_capture_ring_.available_read() > 0) {
+            web_capture_ring_.clear();
         }
 
         // 3. Emit complete 7.5 Hz frames (3200 samples = 133.3 ms) to the active Haru-4B backend
@@ -402,26 +519,54 @@ void VoiceDaemon::worker_loop() {
             }
         }
 
-        if (hud_) {
+        if (hud_ || web_server_) {
             const auto hud_ms =
                 std::chrono::duration_cast<std::chrono::milliseconds>(now - last_hud_sync).count();
             if (hud_ms >= 80) {
                 last_hud_sync = now;
-                HudSnapshot hs{};
-                hs.state = backend_state_.load(std::memory_order_relaxed);
-                hs.model_label = (cfg_.backend_mode == BackendMode::Embedded)
-                                     ? "Haru-4B-Q8_0 (PS5 RADV Vulkan)"
-                                     : (backend_ ? backend_->name() : "PS5Buddy");
-                hs.mic_rms = last_mic_rms_.load(std::memory_order_relaxed);
-                hs.ai_rms = last_ai_rms_.load(std::memory_order_relaxed);
-                hs.mic_voice = (!muted_.load(std::memory_order_relaxed) && hs.mic_rms >= cfg_.vad_energy_threshold);
-                hs.ai_speaking = (hs.ai_rms > 0.004f);
-                hs.muted = muted_.load(std::memory_order_relaxed);
-                hs.frames_sent = frames_sent_.load(std::memory_order_relaxed);
-                hs.frames_received = frames_received_.load(std::memory_order_relaxed);
-                hs.rss_mb = static_cast<double>(last_rss_bytes_.load(std::memory_order_relaxed)) / (1024.0 * 1024.0);
-                hs.avg_ms_per_frame = backend_ ? backend_->last_avg_ms() : 0.0;
-                hud_->update_metrics(hs);
+                const BackendState cur_st = backend_state_.load(std::memory_order_relaxed);
+                const float cur_mic = last_mic_rms_.load(std::memory_order_relaxed);
+                const float cur_ai = last_ai_rms_.load(std::memory_order_relaxed);
+                const bool cur_muted = muted_.load(std::memory_order_relaxed);
+                const uint64_t cur_tx = frames_sent_.load(std::memory_order_relaxed);
+                const uint64_t cur_rx = frames_received_.load(std::memory_order_relaxed);
+                const double cur_avg_ms = backend_ ? backend_->last_avg_ms() : 0.0;
+
+                if (hud_) {
+                    HudSnapshot hs{};
+                    hs.state = cur_st;
+                    hs.model_label = (cfg_.backend_mode == BackendMode::Embedded)
+                                         ? "Haru-4B-Q8_0 (PS5 RADV Vulkan)"
+                                         : (backend_ ? backend_->name() : "PS5Buddy");
+                    hs.mic_rms = cur_mic;
+                    hs.ai_rms = cur_ai;
+                    hs.mic_voice = (!cur_muted && cur_mic >= cfg_.vad_energy_threshold);
+                    hs.ai_speaking = (cur_ai > 0.004f);
+                    hs.muted = cur_muted;
+                    hs.phone_call_active = web_call_active_.load(std::memory_order_relaxed);
+                    if (web_server_) {
+                        hs.phone_url = web_server_->advertised_url();
+                        hs.phone_peer = web_server_->active_peer_ip();
+                    }
+                    hs.frames_sent = cur_tx;
+                    hs.frames_received = cur_rx;
+                    hs.rss_mb = static_cast<double>(last_rss_bytes_.load(std::memory_order_relaxed)) / (1024.0 * 1024.0);
+                    hs.avg_ms_per_frame = cur_avg_ms;
+                    hud_->update_metrics(hs);
+                }
+
+                if (web_server_) {
+                    WebCallMetrics wm{};
+                    wm.state = cur_st;
+                    wm.mic_rms = cur_mic;
+                    wm.ai_rms = cur_ai;
+                    wm.ai_speaking = (cur_ai > 0.004f);
+                    wm.muted = cur_muted;
+                    wm.frames_sent = cur_tx;
+                    wm.frames_received = cur_rx;
+                    wm.avg_ms_per_frame = cur_avg_ms;
+                    web_server_->update_metrics(wm);
+                }
             }
         }
 

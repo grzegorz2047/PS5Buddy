@@ -8,5 +8,9 @@ out/
 *.ilk
 *.gguf
 *.wav
+*.crt
+*.key
+*.pem
+*.dll
 __pycache__/
 .DS_Store

@@ -16,6 +16,9 @@ struct HudSnapshot {
     bool mic_voice = false;
     bool ai_speaking = false;
     bool muted = false;
+    bool phone_call_active = false;
+    std::string phone_url;
+    std::string phone_peer;
     uint64_t frames_sent = 0;
     uint64_t frames_received = 0;
     double rss_mb = 0.0;

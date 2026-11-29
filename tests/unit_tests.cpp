@@ -7,6 +7,7 @@
 #include "ps5buddy/resampler.hpp"
 #include "ps5buddy/ring_buffer.hpp"
 #include "ps5buddy/vad.hpp"
+#include "ps5buddy/web_call_server.hpp"
 #include "ps5buddy/ws_client.hpp"
 
 #include <atomic>
@@ -818,6 +819,155 @@ void test_udp_forward_to_receiver() {
                 static_cast<unsigned long long>(rx_audible.load()));
 }
 
+void test_ws_server_frame_and_json_escape() {
+    // 1. Server unmasked RFC 6455 frame roundtrip (both small <126 and 16-bit 6400B Haru audio frame)
+    const std::string txt = "{\"type\":\"transcript\",\"text\":\"Hello\"}";
+    const auto f_txt = ps5buddy::encode_ws_server_frame(
+        ps5buddy::WsOpcode::Text, reinterpret_cast<const uint8_t*>(txt.data()), txt.size());
+    CHECK((f_txt[1] & 0x80u) == 0, "server WS frame must not set MASK bit");
+    ps5buddy::WsFrame parsed{};
+    CHECK(ps5buddy::parse_ws_frame(f_txt.data(), f_txt.size(), parsed) == static_cast<int>(f_txt.size()),
+          "parse server text WS frame");
+    CHECK(parsed.opcode == ps5buddy::WsOpcode::Text &&
+              std::string(parsed.payload.begin(), parsed.payload.end()) == txt,
+          "server text WS payload exact");
+
+    std::vector<uint8_t> pcm(6400, 0x5A);
+    const auto f_bin = ps5buddy::encode_ws_server_frame(ps5buddy::WsOpcode::Binary, pcm.data(), pcm.size());
+    ps5buddy::WsFrame parsed_bin{};
+    CHECK(ps5buddy::parse_ws_frame(f_bin.data(), f_bin.size(), parsed_bin) == static_cast<int>(f_bin.size()),
+          "parse 6400B server binary WS frame");
+    CHECK(parsed_bin.opcode == ps5buddy::WsOpcode::Binary && parsed_bin.payload == pcm,
+          "server binary WS payload exact");
+
+    // 2. JSON string escaping for transcripts
+    const std::string escaped = ps5buddy::WebCallServer::json_escape("A\"B\\C\nD\tE");
+    CHECK(escaped == "A\\\"B\\\\C\\nD\\tE", "json_escape escapes quotes, backslashes, newlines, tabs");
+
+    std::printf("[PASS] test_ws_server_frame_and_json_escape\n");
+}
+
+void test_web_call_server_full_duplex() {
+    constexpr uint16_t kHttpPort = 24876;
+
+    std::atomic<bool> call_connected{false};
+    std::atomic<bool> call_disconnected{false};
+    std::atomic<uint64_t> phone_samples_rx{0};
+    std::atomic<bool> mute_cmd_seen{false};
+    std::atomic<bool> tv_cmd_seen{false};
+
+    ps5buddy::WebCallServer srv;
+    ps5buddy::WebCallConfig wcfg{};
+    wcfg.http_port = kHttpPort;
+    wcfg.https_port = 0;
+    wcfg.bot_name = "Haru-4B";
+
+    ps5buddy::WebCallCallbacks wcbs{};
+    wcbs.on_phone_audio = [&](const int16_t*, size_t n) { phone_samples_rx.fetch_add(n); };
+    wcbs.on_call_state = [&](bool active, const std::string&) {
+        if (active) call_connected.store(true);
+        else call_disconnected.store(true);
+    };
+    wcbs.on_mute_changed = [&](bool muted) {
+        if (muted) mute_cmd_seen.store(true);
+    };
+    wcbs.on_tv_audio_changed = [&](bool enabled) {
+        if (enabled) tv_cmd_seen.store(true);
+    };
+
+    CHECK(srv.start(wcfg, std::move(wcbs)), "WebCallServer starts on localhost:24876");
+
+    // 1. Verify HTTP GET / returns Phone Call HTML UI and POST / returns 404
+    {
+        const auto post_resp = ps5buddy::http_post("127.0.0.1", kHttpPort, "/", "text/plain", nullptr, 0, 2000);
+        CHECK(post_resp.status_code == 404, "POST / rejected cleanly with 404");
+
+        // Direct HTTP GET / and /api/status via raw socket
+#if defined(_WIN32)
+        SOCKET s = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+#else
+        int s = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+#endif
+        sockaddr_in addr{};
+        addr.sin_family = AF_INET;
+        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        addr.sin_port = htons(kHttpPort);
+        CHECK(::connect(s, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0, "TCP connect GET /");
+        const std::string req = "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n";
+        ::send(s, req.data(), static_cast<int>(req.size()), 0);
+        std::string html_resp;
+        char buf[4096];
+        int r = 0;
+        while ((r = ::recv(s, buf, sizeof(buf), 0)) > 0) html_resp.append(buf, static_cast<size_t>(r));
+#if defined(_WIN32)
+        closesocket(s);
+#else
+        ::close(s);
+#endif
+        CHECK(html_resp.find("200 OK") != std::string::npos, "GET / returns 200 OK");
+        CHECK(html_resp.find("Haru-4B") != std::string::npos && html_resp.find("/ws/call") != std::string::npos,
+              "GET / serves phone call UI referencing /ws/call");
+    }
+
+    // 2. Connect real WebSocket client to /ws/call and test full-duplex audio + transcript + controls
+    ps5buddy::WebSocketClient ws;
+    CHECK(ws.connect("127.0.0.1", kHttpPort, "/ws/call", 2000), "WebSocket connects to /ws/call");
+
+    for (int i = 0; i < 30 && !call_connected.load(); ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    CHECK(call_connected.load() && srv.is_call_active(), "WebCallServer marks phone call active");
+
+    // Send 960 samples (40 ms @ 24 kHz) phone mic PCM16 + mute & tv_audio commands
+    std::vector<int16_t> mic_chunk(960, 4096);
+    CHECK(ws.send_binary(reinterpret_cast<const uint8_t*>(mic_chunk.data()), mic_chunk.size() * sizeof(int16_t)),
+          "phone WS sends 960 PCM16 samples");
+    CHECK(ws.send_text("{\"type\":\"mute\",\"muted\":true}"), "phone WS sends mute command");
+    CHECK(ws.send_text("{\"type\":\"tv_audio\",\"enabled\":true}"), "phone WS sends tv_audio command");
+
+    // Server broadcasts Haru-4B audio + transcript back down to the phone
+    std::vector<int16_t> ai_chunk(3200, -2048);
+    srv.broadcast_audio(ai_chunk.data(), ai_chunk.size());
+    srv.broadcast_transcript("You", "Hello Haru!");
+    srv.broadcast_transcript("Haru-4B", " Hey there!");
+
+    bool got_audio = false;
+    bool got_you_txt = false;
+    bool got_ai_txt = false;
+    for (int i = 0; i < 30 && !(got_audio && got_you_txt && got_ai_txt); ++i) {
+        ps5buddy::WsFrame f{};
+        const int rc = ws.recv_frame(f, 100);
+        if (rc == 1) {
+            if (f.opcode == ps5buddy::WsOpcode::Binary && f.payload.size() == ai_chunk.size() * sizeof(int16_t)) {
+                got_audio = true;
+            } else if (f.opcode == ps5buddy::WsOpcode::Text) {
+                const std::string t(f.payload.begin(), f.payload.end());
+                if (t.find("\"You\"") != std::string::npos && t.find("Hello Haru!") != std::string::npos) got_you_txt = true;
+                if (t.find("\"Haru-4B\"") != std::string::npos && t.find("Hey there!") != std::string::npos) got_ai_txt = true;
+            }
+        }
+    }
+
+    for (int i = 0; i < 30 && (phone_samples_rx.load() < 960 || !mute_cmd_seen.load() || !tv_cmd_seen.load()); ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+
+    ws.disconnect();
+    for (int i = 0; i < 30 && !call_disconnected.load(); ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    srv.stop();
+
+    CHECK(phone_samples_rx.load() == 960, "WebCallServer delivered 960 phone mic samples");
+    CHECK(mute_cmd_seen.load(), "WebCallServer dispatched mute command");
+    CHECK(tv_cmd_seen.load(), "WebCallServer dispatched tv_audio command");
+    CHECK(got_audio, "Phone client received 6400B Haru-4B binary PCM16 frame");
+    CHECK(got_you_txt && got_ai_txt, "Phone client received live You + Haru-4B JSON transcripts");
+    CHECK(call_disconnected.load(), "WebCallServer detected phone hang-up cleanly");
+
+    std::printf("[PASS] test_web_call_server_full_duplex\n");
+}
+
 } // namespace
 
 int main() {
@@ -833,6 +983,8 @@ int main() {
     test_end_to_end_cascade_backend();
     test_udp_mic_ps5m_device();
     test_udp_forward_to_receiver();
+    test_ws_server_frame_and_json_escape();
+    test_web_call_server_full_duplex();
 
     if (g_failed > 0) {
         std::fprintf(stderr, "\nTotal failures: %d\n", g_failed);

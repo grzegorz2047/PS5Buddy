@@ -41,6 +41,12 @@ struct DaemonConfig {
     bool enable_hud = false;                     // Show native Win32 GDI live transcription HUD (PS5 TV / PC)
     bool hud_fullscreen = false;                 // Borderless fullscreen HUD filling PS5 1920x1080 display
 
+    // Embedded Browser Phone Call server (call Haru-4B directly from smartphone / PC browser over LAN)
+    uint16_t    web_port = 0;                    // Plain HTTP + WS port (e.g. 8765), 0 = disabled
+    uint16_t    web_tls_port = 0;                // Native HTTPS + WSS port via dynamic OpenSSL 3 (e.g. 8443), 0 = disabled
+    std::string web_cert_path = "server.crt";    // PEM certificate path (resolved relative to CWD or exe dir)
+    std::string web_key_path = "server.key";     // PEM private key path (resolved relative to CWD or exe dir)
+
     // DualSense HID mute button & orange LED feedback
     bool enable_dualsense_hid = true;
     bool start_muted = false;

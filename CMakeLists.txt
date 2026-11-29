@@ -29,6 +29,7 @@ add_library(ps5buddy_core STATIC
     src/backend_forward.cpp
     src/backend_loopback.cpp
     src/hud_window.cpp
+    src/web_call_server.cpp
     src/daemon.cpp
 )
 

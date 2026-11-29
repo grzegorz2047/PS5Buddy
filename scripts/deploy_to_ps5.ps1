@@ -85,6 +85,18 @@ New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
 Copy-Item -Force $exePath (Join-Path $stageDir "ps5buddy.exe")
 Copy-Item -Force $dllPath (Join-Path $stageDir "speech.dll")
 
+# Optional OpenSSL 3 runtime (Git MinGW builds have zero vcruntime140 deps) + LAN TLS cert for Browser Phone Call HTTPS/WSS
+foreach ($sslDll in @("libssl-3-x64.dll", "libcrypto-3-x64.dll")) {
+    $srcSsl = Join-Path "C:\Program Files\Git\mingw64\bin" $sslDll
+    if (Test-Path $srcSsl) {
+        Copy-Item -Force $srcSsl (Join-Path $stageDir $sslDll)
+    }
+}
+$certScript = Join-Path $PSScriptRoot "generate_lan_cert.ps1"
+if ((Test-Path $certScript) -and $Ps5Host -and (-not (Test-Path (Join-Path $stageDir "server.crt")))) {
+    & $certScript -Ip $Ps5Host -OutDir $stageDir
+}
+
 if ($ggufPath) {
     $dstGguf = Join-Path $stageDir "Haru-4B.gguf"
     if (-not (Test-Path $dstGguf) -or (Get-Item $dstGguf).Length -ne (Get-Item $ggufPath).Length) {

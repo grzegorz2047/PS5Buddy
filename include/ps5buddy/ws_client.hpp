@@ -35,6 +35,11 @@ std::vector<uint8_t> encode_ws_client_frame(WsOpcode opcode,
                                             size_t len,
                                             uint32_t mask_key);
 
+// Unmasked server-to-client RFC 6455 frame encoder (FIN=1, MASK=0)
+std::vector<uint8_t> encode_ws_server_frame(WsOpcode opcode,
+                                            const uint8_t* payload,
+                                            size_t len);
+
 // Attempts to parse one complete frame from `buffer`.
 // Returns > 0 (number of bytes consumed from `buffer`) on success, 0 if more bytes needed, -1 on protocol error.
 int parse_ws_frame(const uint8_t* buffer, size_t len, WsFrame& out_frame);
