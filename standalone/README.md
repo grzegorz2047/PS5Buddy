@@ -11,7 +11,7 @@ Self-contained PlayStation 5 Home Screen application (**Title ID `PPSA83602`**) 
 2. **Patched PS5 Wine Runner (`runtime/pw_runner.bin` + `wineserver.prx` + `lapy.elf`)**:
    - Built from pinned `prospero-win v0.3.0` (`404cac6e`) with `patches/prospero-win/*.patch` and `standalone/prospero-win-overlay/wine/patches/0997..0999` (UID 0 elevation via `lapy.elf`, descriptor-based `wineserver.prx` directory inspection on `/data`, and `D:/E:/F:` PS5 storage drive mappings).
 3. **PS5Buddy Runtime (`data-seed/prefix/drive_c/PS5Buddy/`)**:
-   - `ps5buddy.exe` (static `/MT`, zero CRT DLL deps), `speech.dll` (`speech.cpp v0.11.2` Vulkan), `libssl-3-x64.dll` + `libcrypto-3-x64.dll` (dynamic OpenSSL 3 for native HTTPS/WSS + on-console Apple-iOS CA cert minting + HuggingFace HTTPS model downloads), and `ps5buddy.args` (`--model auto --asr-model auto`).
+   - `ps5buddy.exe` (static `/MT`, zero CRT DLL deps), `speech.dll` (`speech.cpp v0.11.3` Vulkan), `libssl-3-x64.dll` + `libcrypto-3-x64.dll` (dynamic OpenSSL 3 for native HTTPS/WSS + on-console Apple-iOS CA cert minting + HuggingFace HTTPS model downloads), and `ps5buddy.args` (`--model auto --asr-model auto`).
 
 ## Packaging Outputs
 

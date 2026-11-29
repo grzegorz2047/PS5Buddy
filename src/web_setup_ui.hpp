@@ -158,6 +158,13 @@ h1{margin:0;font-size:24px;font-weight:800;letter-spacing:-.02em}
 .scan-name{font-size:13px;font-weight:700;color:#e2e8f0;word-break:break-all}
 .scan-path{font-size:11px;color:#94a3b8;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;word-break:break-all}
 .preset-grid{display:grid;grid-template-columns:1fr 1fr;gap:7px}
+.preset-btn{
+  display:flex;flex-direction:column;align-items:flex-start;justify-content:center;gap:2px;
+  text-align:left;min-height:54px;padding:8px 10px;line-height:1.2;
+}
+.preset-btn .pt{font-size:12.5px;font-weight:700;color:#f8fafc}
+.preset-btn .ps{font-size:10.5px;font-weight:500;color:rgba(226,232,240,.78);line-height:1.25}
+.preset-btn.picked{box-shadow:0 0 0 2px #38bdf8,0 0 12px rgba(56,189,248,.35)}
 .f-grp{display:flex;flex-direction:column;gap:5px}
 .f-row{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:13px;font-weight:700;color:#e2e8f0}
 .f-val{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:12px;color:#7dd3fc;background:rgba(30,41,59,.9);padding:2px 8px;border-radius:8px}
@@ -370,18 +377,39 @@ inline const char* kSetupPart3b = R"PS5SETUP(
         <div class="m-head">
           <div>
             <div class="m-title" data-i18n="t_presets_t">⚡ Quick Tuning Presets</div>
-            <div class="m-sub" data-i18n="t_presets_s">1-tap balance for voice stability, context memory, and anti-echo</div>
+            <div class="m-sub" data-i18n="t_presets_s">1-tap acoustics &amp; sampling — keeps your character &amp; voice lock</div>
           </div>
         </div>
         <div class="preset-grid">
-          <button class="btn btn-green btn-sm" data-preset="stable" type="button" data-i18n="pre_stable">🎯 Stable (Recommended)</button>
-          <button class="btn btn-blue btn-sm" data-preset="buddy" type="button" data-i18n="pre_buddy">💬 Gaming Buddy</button>
-          <button class="btn btn-ghost btn-sm" data-preset="listener" type="button" data-i18n="pre_listener">🤫 Quiet Listener</button>
-          <button class="btn btn-ghost btn-sm" data-preset="lively" type="button" data-i18n="pre_lively">⚡ Lively</button>
+          <button class="btn btn-green btn-sm preset-btn" data-preset="stable" type="button"><span class="pt" data-i18n="pre_stable">🎯 Stable</span><span class="ps" data-i18n="pre_stable_s">Balanced · 10m · anti-echo</span></button>
+          <button class="btn btn-blue btn-sm preset-btn" data-preset="loud_tv" type="button"><span class="pt" data-i18n="pre_loud_tv">📺 Loud TV</span><span class="ps" data-i18n="pre_loud_tv_s">Strong echo &amp; TV noise block</span></button>
+          <button class="btn btn-ghost btn-sm preset-btn" data-preset="headset" type="button"><span class="pt" data-i18n="pre_headset">🎧 Headset</span><span class="ps" data-i18n="pre_headset_s">Fast replies · easy barge-in</span></button>
+          <button class="btn btn-ghost btn-sm preset-btn" data-preset="marathon" type="button"><span class="pt" data-i18n="pre_marathon">🧠 Long Memory</span><span class="ps" data-i18n="pre_marathon_s">20 min context · steady voice</span></button>
+          <button class="btn btn-ghost btn-sm preset-btn" data-preset="concise" type="button"><span class="pt" data-i18n="pre_concise">📌 Crisp Q&amp;A</span><span class="ps" data-i18n="pre_concise_s">Low temp · focused answers</span></button>
+          <button class="btn btn-ghost btn-sm preset-btn" data-preset="buddy" type="button"><span class="pt" data-i18n="pre_buddy">💬 Gaming Buddy</span><span class="ps" data-i18n="pre_buddy_s">Casual banter · natural tone</span></button>
+          <button class="btn btn-ghost btn-sm preset-btn" data-preset="listener" type="button"><span class="pt" data-i18n="pre_listener">🤫 Quiet Listener</span><span class="ps" data-i18n="pre_listener_s">Patient · zero interruptions</span></button>
+          <button class="btn btn-ghost btn-sm preset-btn" data-preset="lively" type="button"><span class="pt" data-i18n="pre_lively">⚡ Lively</span><span class="ps" data-i18n="pre_lively_s">Expressive · speaks first</span></button>
         </div>
         <button class="btn btn-amber btn-sm" id="btnResetSession" type="button" data-i18n="btn_reset_ctx">🔄 Clear context (start fresh conversation)</button>
         <div class="m-err" id="tuneErr"></div>
         <div class="m-msg" id="tuneMsg"></div>
+      </div>
+
+      <div class="m-card">
+        <div class="m-head">
+          <div>
+            <div class="m-title" data-i18n="t_chars_t">🎭 Character Presets</div>
+            <div class="m-sub" data-i18n="t_chars_s">1-tap companion personality, voice seed &amp; tuned defaults</div>
+          </div>
+        </div>
+        <div class="preset-grid">
+          <button class="btn btn-ghost btn-sm preset-btn" data-preset="char_gamer" type="button"><span class="pt" data-i18n="ch_gamer">🎮 Alex · Wingman</span><span class="ps" data-i18n="ch_gamer_s">Co-op PS5 buddy &amp; tips</span></button>
+          <button class="btn btn-ghost btn-sm preset-btn" data-preset="char_guide" type="button"><span class="pt" data-i18n="ch_guide">🧭 Maya · Guide</span><span class="ps" data-i18n="ch_guide_s">Calm walkthrough &amp; bosses</span></button>
+          <button class="btn btn-ghost btn-sm preset-btn" data-preset="char_chill" type="button"><span class="pt" data-i18n="ch_chill">🌙 Sora · Chill</span><span class="ps" data-i18n="ch_chill_s">Warm late-night conversation</span></button>
+          <button class="btn btn-ghost btn-sm preset-btn" data-preset="char_coach" type="button"><span class="pt" data-i18n="ch_coach">🗣️ Liam · Coach</span><span class="ps" data-i18n="ch_coach_s">Spoken English tutor</span></button>
+          <button class="btn btn-ghost btn-sm preset-btn" data-preset="char_trivia" type="button"><span class="pt" data-i18n="ch_trivia">🎲 Max · Trivia</span><span class="ps" data-i18n="ch_trivia_s">Voice quiz &amp; gaming trivia</span></button>
+          <button class="btn btn-ghost btn-sm preset-btn" data-preset="char_lore" type="button"><span class="pt" data-i18n="ch_lore">📜 Elena · RPG</span><span class="ps" data-i18n="ch_lore_s">Interactive voice adventure</span></button>
+        </div>
       </div>
 
       <div class="m-card">
@@ -1028,10 +1056,18 @@ inline const char* kSetupPart5 = R"PS5SETUP(<script>
     });
   });
 
-  document.querySelectorAll('[data-preset]').forEach(btn => {
-    btn.addEventListener('click', () => postTuning({ preset: btn.dataset.preset }));
+  const presetBtns = document.querySelectorAll('[data-preset]');
+  presetBtns.forEach(btn => {
+    btn.addEventListener('click', () => {
+      presetBtns.forEach(b => b.classList.remove('picked'));
+      btn.classList.add('picked');
+      postTuning({ preset: btn.dataset.preset });
+    });
   });
-  $('btnDefaultTuning').addEventListener('click', () => postTuning({ preset: 'default' }));
+  $('btnDefaultTuning').addEventListener('click', () => {
+    presetBtns.forEach(b => b.classList.remove('picked'));
+    postTuning({ preset: 'default' });
+  });
   $('btnRandSeed').addEventListener('click', () => {
     $('inSeed').value = String(Math.floor(Math.random() * 999999) + 1);
   });

@@ -12,7 +12,7 @@ No cloud accounts, no subscriptions, and no voice data ever leaves your local Wi
 ## Key Features
 
 - **Standalone PS5 Home Screen App (`PPSA83602`) — No Separate `prospero-win` Required**
-  - Ships with its own 512×512 PS5 Home Screen tile, MIT-licensed native PS5 launcher (`eboot.bin`), patched `prospero-win v0.3.0` Wine/RADV runner (`pw_runner.bin` + `wineserver.prx` + `lapy.elf`), `ps5buddy.exe`, `speech.dll` (`speech.cpp v0.11.2` Vulkan), and OpenSSL 3.
+  - Ships with its own 512×512 PS5 Home Screen tile, MIT-licensed native PS5 launcher (`eboot.bin`), patched `prospero-win v0.3.0` Wine/RADV runner (`pw_runner.bin` + `wineserver.prx` + `lapy.elf`), `ps5buddy.exe`, `speech.dll` (`speech.cpp v0.11.3` Vulkan), and OpenSSL 3.
   - Built reproducibly in GitHub Actions as both a **ProsperoStore `PPSA83602.zip`** archive and an `fsck_ufs`-verified read-only UFS2 **`PPSA83602.ffpkg`** image.
   - Non-destructive updates via `runtime-stamp.txt`: upgrading the app refreshes only the runtime binaries while preserving your downloaded `.gguf` models, `models.cfg`, and trusted phone CA certificate.
 - **Browser Phone Call Mode (iPhone Safari & Android Chrome)**
@@ -110,7 +110,7 @@ bash tools/build-standalone-ffpkg.sh \
   --zip-output dist/PPSA83602.zip
 ```
 
-The script verifies SHA-256 checksums for every pinned upstream dependency in [`pins.env`](pins.env) (`prospero-win v0.3.0`, `speech.cpp v0.11.2`, `ps5-payload-sdk v0.50`, `PS5-Lapy-JB-Daemon`, `UFS2Tool`, `Wine`), builds `wineserver.prx`, `lapy.elf`, the MIT native launcher `eboot.bin`, `pw_runner.bin`, and verifies the final UFS2 image with `fsck_ufs -n`.
+The script verifies SHA-256 checksums for every pinned upstream dependency in [`pins.env`](pins.env) (`prospero-win v0.3.0`, `speech.cpp v0.11.3`, `ps5-payload-sdk v0.50`, `PS5-Lapy-JB-Daemon`, `UFS2Tool`, `Wine`), builds `wineserver.prx`, `lapy.elf`, the MIT native launcher `eboot.bin`, `pw_runner.bin`, and verifies the final UFS2 image with `fsck_ufs -n`.
 
 ### Linux / FreeBSD (PC daemon)
 

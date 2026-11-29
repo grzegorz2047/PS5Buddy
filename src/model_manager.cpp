@@ -1132,7 +1132,13 @@ bool ModelManager::set_tuning(const ModelTuningConfig& next, std::string& messag
 
 bool ModelManager::apply_tuning_preset(const std::string& preset_id, std::string& message_out) {
     const std::string p = to_lower(trim(preset_id));
-    ModelTuningConfig cur = tuning(); // Preserve user's language, name, persona, voice_path unless default
+    ModelTuningConfig cur = tuning(); // Preserve user's language, name, persona, voice_path unless default/character
+    const auto ensure_card_lang = [&]() {
+        if (cur.language.empty() || cur.language == "auto") {
+            cur.language = "en";
+        }
+    };
+
     if (p == "default") {
         cur = ModelTuningConfig{};
     } else if (p == "stable") {
@@ -1150,6 +1156,66 @@ bool ModelManager::apply_tuning_preset(const std::string& preset_id, std::string
         cur.vad_energy_threshold = 0.015f;
         cur.vad_barge_in_multiplier = 2.5f;
         cur.mic_agc_max_gain = 2.5f;
+    } else if (p == "loud_tv") {
+        cur.backchannel = "low";
+        cur.temperature = 0.55;
+        cur.top_k = 20;
+        cur.top_p = 0.90;
+        cur.guidance_scale = 1.80;
+        cur.eop_bias = -0.25;
+        if (cur.seed < 0) cur.seed = 42;
+        cur.max_seconds = 600;
+        cur.speak_first = false;
+        cur.idle_reset_seconds = 0;
+        cur.gate_silence_when_idle = true;
+        cur.vad_energy_threshold = 0.028f;
+        cur.vad_barge_in_multiplier = 3.5f;
+        cur.mic_agc_max_gain = 1.5f;
+    } else if (p == "headset") {
+        cur.backchannel = "mid";
+        cur.temperature = 0.65;
+        cur.top_k = 25;
+        cur.top_p = 0.92;
+        cur.guidance_scale = 1.65;
+        cur.eop_bias = 0.30;
+        if (cur.seed < 0) cur.seed = 42;
+        cur.max_seconds = 600;
+        cur.speak_first = false;
+        cur.idle_reset_seconds = 0;
+        cur.gate_silence_when_idle = true;
+        cur.vad_energy_threshold = 0.008f;
+        cur.vad_barge_in_multiplier = 1.4f;
+        cur.mic_agc_max_gain = 3.25f;
+    } else if (p == "marathon") {
+        cur.backchannel = "low";
+        cur.temperature = 0.52;
+        cur.top_k = 18;
+        cur.top_p = 0.88;
+        cur.guidance_scale = 1.85;
+        cur.eop_bias = -0.10;
+        if (cur.seed < 0) cur.seed = 42;
+        cur.max_seconds = 1200;
+        cur.speak_first = false;
+        cur.idle_reset_seconds = 0;
+        cur.gate_silence_when_idle = true;
+        cur.vad_energy_threshold = 0.016f;
+        cur.vad_barge_in_multiplier = 2.6f;
+        cur.mic_agc_max_gain = 2.25f;
+    } else if (p == "concise") {
+        cur.backchannel = "low";
+        cur.temperature = 0.40;
+        cur.top_k = 12;
+        cur.top_p = 0.82;
+        cur.guidance_scale = 1.90;
+        cur.eop_bias = -0.15;
+        if (cur.seed < 0) cur.seed = 42;
+        cur.max_seconds = 600;
+        cur.speak_first = false;
+        cur.idle_reset_seconds = 0;
+        cur.gate_silence_when_idle = true;
+        cur.vad_energy_threshold = 0.016f;
+        cur.vad_barge_in_multiplier = 2.6f;
+        cur.mic_agc_max_gain = 2.25f;
     } else if (p == "buddy") {
         cur.backchannel = "mid";
         cur.temperature = 0.70;
@@ -1194,8 +1260,134 @@ bool ModelManager::apply_tuning_preset(const std::string& preset_id, std::string
         cur.vad_energy_threshold = 0.012f;
         cur.vad_barge_in_multiplier = 2.2f;
         cur.mic_agc_max_gain = 3.5f;
+    } else if (p == "char_gamer") {
+        ensure_card_lang();
+        cur.bot_name = "Alex";
+        cur.bot_gender = "male";
+        cur.relationship = "Gaming buddy";
+        cur.situation = "Playing PlayStation 5 together on the couch";
+        cur.persona_prompt = "Relaxed, witty PlayStation gaming buddy who gives short tactical tips, celebrates big plays, and keeps banter natural and concise.";
+        cur.seed = 42;
+        cur.backchannel = "low";
+        cur.temperature = 0.62;
+        cur.top_k = 25;
+        cur.top_p = 0.92;
+        cur.guidance_scale = 1.75;
+        cur.eop_bias = 0.10;
+        cur.max_seconds = 600;
+        cur.speak_first = false;
+        cur.idle_reset_seconds = 0;
+        cur.gate_silence_when_idle = true;
+        cur.vad_energy_threshold = 0.015f;
+        cur.vad_barge_in_multiplier = 2.5f;
+        cur.mic_agc_max_gain = 2.5f;
+    } else if (p == "char_guide") {
+        ensure_card_lang();
+        cur.bot_name = "Maya";
+        cur.bot_gender = "female";
+        cur.relationship = "Game walkthrough assistant";
+        cur.situation = "Helping a player with quests, bosses, trophies, and builds on PS5";
+        cur.persona_prompt = "Clear, calm, and knowledgeable female gaming guide. Gives direct, concise tips without spoilers unless asked, and keeps answers structured and easy to follow.";
+        cur.seed = 108;
+        cur.backchannel = "low";
+        cur.temperature = 0.45;
+        cur.top_k = 16;
+        cur.top_p = 0.86;
+        cur.guidance_scale = 1.85;
+        cur.eop_bias = -0.10;
+        cur.max_seconds = 900;
+        cur.speak_first = false;
+        cur.idle_reset_seconds = 0;
+        cur.gate_silence_when_idle = true;
+        cur.vad_energy_threshold = 0.016f;
+        cur.vad_barge_in_multiplier = 2.6f;
+        cur.mic_agc_max_gain = 2.25f;
+    } else if (p == "char_chill") {
+        ensure_card_lang();
+        cur.bot_name = "Sora";
+        cur.bot_gender = "female";
+        cur.relationship = "Close friend";
+        cur.situation = "Quiet late-night voice chat after a long day";
+        cur.persona_prompt = "Warm, gentle, unhurried conversational companion with a soft calm tone. Listens patiently, responds thoughtfully in short natural sentences, never rushes or interrupts.";
+        cur.seed = 256;
+        cur.backchannel = "low";
+        cur.temperature = 0.58;
+        cur.top_k = 22;
+        cur.top_p = 0.90;
+        cur.guidance_scale = 1.85;
+        cur.eop_bias = -0.30;
+        cur.max_seconds = 900;
+        cur.speak_first = false;
+        cur.idle_reset_seconds = 0;
+        cur.gate_silence_when_idle = true;
+        cur.vad_energy_threshold = 0.015f;
+        cur.vad_barge_in_multiplier = 2.6f;
+        cur.mic_agc_max_gain = 2.25f;
+    } else if (p == "char_coach") {
+        ensure_card_lang();
+        cur.bot_name = "Liam";
+        cur.bot_gender = "male";
+        cur.relationship = "Friendly language tutor";
+        cur.situation = "Practicing natural spoken English conversation over voice call";
+        cur.persona_prompt = "Patient, encouraging native English conversation tutor. Speaks clearly at a natural pace, gently corrects grammar when helpful, and asks engaging follow-up questions.";
+        cur.seed = 777;
+        cur.backchannel = "low";
+        cur.temperature = 0.52;
+        cur.top_k = 20;
+        cur.top_p = 0.88;
+        cur.guidance_scale = 1.80;
+        cur.eop_bias = -0.15;
+        cur.max_seconds = 900;
+        cur.speak_first = true;
+        cur.idle_reset_seconds = 0;
+        cur.gate_silence_when_idle = true;
+        cur.vad_energy_threshold = 0.015f;
+        cur.vad_barge_in_multiplier = 2.5f;
+        cur.mic_agc_max_gain = 2.5f;
+    } else if (p == "char_trivia") {
+        ensure_card_lang();
+        cur.bot_name = "Max";
+        cur.bot_gender = "male";
+        cur.relationship = "Game show host";
+        cur.situation = "Hosting a fast-paced voice trivia and gaming quiz on PS5";
+        cur.persona_prompt = "Energetic, witty voice quiz host. Asks one short trivia question at a time about games, movies, science, or history, keeps score, and reacts with humor.";
+        cur.seed = 314;
+        cur.backchannel = "mid";
+        cur.temperature = 0.72;
+        cur.top_k = 30;
+        cur.top_p = 0.94;
+        cur.guidance_scale = 1.70;
+        cur.eop_bias = 0.25;
+        cur.max_seconds = 600;
+        cur.speak_first = true;
+        cur.idle_reset_seconds = 0;
+        cur.gate_silence_when_idle = true;
+        cur.vad_energy_threshold = 0.014f;
+        cur.vad_barge_in_multiplier = 2.4f;
+        cur.mic_agc_max_gain = 2.75f;
+    } else if (p == "char_lore") {
+        ensure_card_lang();
+        cur.bot_name = "Elena";
+        cur.bot_gender = "female";
+        cur.relationship = "Dungeon Master";
+        cur.situation = "Running an interactive spoken text-adventure RPG from the couch";
+        cur.persona_prompt = "Imaginative, expressive fantasy and sci-fi narrator. Describes vivid scenes in 2-3 punchy sentences and always ends by asking what the player does next.";
+        cur.seed = 512;
+        cur.backchannel = "low";
+        cur.temperature = 0.78;
+        cur.top_k = 35;
+        cur.top_p = 0.95;
+        cur.guidance_scale = 1.75;
+        cur.eop_bias = -0.05;
+        cur.max_seconds = 1200;
+        cur.speak_first = true;
+        cur.idle_reset_seconds = 0;
+        cur.gate_silence_when_idle = true;
+        cur.vad_energy_threshold = 0.015f;
+        cur.vad_barge_in_multiplier = 2.5f;
+        cur.mic_agc_max_gain = 2.5f;
     } else {
-        message_out = "Nieznany profil strojenia: " + preset_id;
+        message_out = (impl_->is_pl() ? "Nieznany profil strojenia: " : "Unknown tuning preset: ") + preset_id;
         return false;
     }
     if (!set_tuning(cur, message_out)) return false;

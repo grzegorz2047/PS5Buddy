@@ -1410,13 +1410,40 @@ void test_model_tuning_and_voice_lock() {
               "POST /api/tuning applies custom parameters");
         CHECK(tuning_callbacks.load() == 1, "TuningCallback fired on POST /api/tuning");
 
-        // Preset via POST /api/tuning
+        // Preset via POST /api/tuning (acoustic presets keep user's character card)
         const std::string preset_body = "{\"preset\":\"listener\"}";
         const auto r_pre = ps5buddy::http_post(
             "127.0.0.1", kPort, "/api/tuning", "application/json",
             reinterpret_cast<const uint8_t*>(preset_body.data()), preset_body.size(), 3000);
         CHECK(r_pre.status_code == 200 && mm.tuning().eop_bias < -0.3 && mm.tuning().bot_name == "Klara",
               "preset applies acoustic tuning while preserving user bot_name");
+
+        for (const char* ap : {"loud_tv", "headset", "marathon", "concise"}) {
+            std::string pmsg;
+            CHECK(mm.apply_tuning_preset(ap, pmsg), "new acoustic preset applies cleanly");
+            CHECK(mm.tuning().bot_name == "Klara", "new acoustic preset preserves bot_name");
+        }
+        CHECK(mm.tuning().temperature <= 0.45 && mm.tuning().guidance_scale >= 1.85,
+              "concise preset lowers temperature and raises guidance");
+
+        // Character presets populate full character card & tuned acoustic defaults
+        {
+            std::string pmsg;
+            CHECK(mm.apply_tuning_preset("char_guide", pmsg), "char_guide preset applies");
+            CHECK(mm.tuning().bot_name == "Maya" && mm.tuning().bot_gender == "female" &&
+                      mm.tuning().seed == 108 && mm.tuning().language == "de",
+                  "char_guide updates persona while keeping explicit language");
+            for (const char* cp : {"char_gamer", "char_chill", "char_coach", "char_trivia", "char_lore"}) {
+                CHECK(mm.apply_tuning_preset(cp, pmsg), "character preset applies cleanly");
+            }
+            CHECK(mm.tuning().bot_name == "Elena" && mm.tuning().max_seconds == 1200,
+                  "char_lore sets Elena with 20 min context");
+            // Restore Klara state for the persistence verification below
+            const auto r_restore = ps5buddy::http_post(
+                "127.0.0.1", kPort, "/api/tuning", "application/json",
+                reinterpret_cast<const uint8_t*>(body.data()), body.size(), 3000);
+            CHECK(r_restore.status_code == 200, "restore custom tuning for persistence test");
+        }
 
         // Manual session reset endpoint
         const auto r_rst = ps5buddy::http_post(
