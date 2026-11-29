@@ -95,6 +95,27 @@ static void load_target_endpoint(char *ip_out, size_t ip_sz, uint16_t *port_out)
     fclose(f);
 }
 
+static int load_system_module(const char *name, FILE *logf) {
+    static const char *const prefixes[] = {
+        "/system/common/lib/",
+        "/system/priv/lib/",
+        ""
+    };
+    int last_rc = -1;
+    char path[256];
+    for (size_t i = 0; i < sizeof(prefixes) / sizeof(prefixes[0]); ++i) {
+        snprintf(path, sizeof(path), "%s%s", prefixes[i], name);
+        int h = sceKernelLoadStartModule(path, 0, NULL, 0, NULL, NULL);
+        if (h >= 0) {
+            if (logf) fprintf(logf, "[ps5_mic_bridge] Loaded %s -> handle=0x%x\n", path, h);
+            return h;
+        }
+        last_rc = h;
+    }
+    if (logf) fprintf(logf, "[ps5_mic_bridge] Failed to load %s (last_rc=0x%x)\n", name, last_rc);
+    return last_rc;
+}
+
 static int resolve_prx_sym(int mod, const char *name, void **out, FILE *logf) {
     int rc = sceKernelDlsym(mod, name, out);
     if (rc < 0 || !*out) {
@@ -123,25 +144,24 @@ int main(void) {
         fprintf(logf, "[ps5_mic_bridge] Starting native PS5 DualSense mic bridge...\n");
     }
 
-    int user_mod = sceKernelLoadStartModule("libSceUserService.sprx", 0, NULL, 0, NULL, NULL);
-    int audio_mod = sceKernelLoadStartModule("libSceAudioIn.sprx", 0, NULL, 0, NULL, NULL);
+    int user_mod = load_system_module("libSceUserService.sprx", logf);
+    int audio_mod = load_system_module("libSceAudioIn.sprx", logf);
     if (user_mod < 0 || audio_mod < 0) {
-        if (logf) fprintf(logf, "[ps5_mic_bridge] Module load failed: user=0x%x audio=0x%x\n", user_mod, audio_mod);
         if (logf) fclose(logf);
         return 1;
     }
 
-    fn_sceUserServiceInitialize       pUserInit = NULL;
+    fn_sceUserServiceInitialize        pUserInit = NULL;
     fn_sceUserServiceGetForegroundUser pGetFgUser = NULL;
-    fn_sceAudioInInit                 pAudioInInit = NULL;
-    fn_sceAudioInOpen                 pAudioInOpen = NULL;
-    fn_sceAudioInInput                pAudioInInput = NULL;
-    fn_sceAudioInGetSilentState       pGetSilent = NULL;
-    fn_sceAudioInIsPadEmbeddedMic     pIsPadMic = NULL;
-    fn_sceAudioInClose                pAudioInClose = NULL;
+    fn_sceUserServiceGetForegroundUser pGetInitUser = NULL;
+    fn_sceAudioInInit                  pAudioInInit = NULL;
+    fn_sceAudioInOpen                  pAudioInOpen = NULL;
+    fn_sceAudioInInput                 pAudioInInput = NULL;
+    fn_sceAudioInGetSilentState        pGetSilent = NULL;
+    fn_sceAudioInIsPadEmbeddedMic      pIsPadMic = NULL;
+    fn_sceAudioInClose                 pAudioInClose = NULL;
 
     if (resolve_prx_sym(user_mod,  "sceUserServiceInitialize",       (void **)&pUserInit, logf) ||
-        resolve_prx_sym(user_mod,  "sceUserServiceGetForegroundUser",(void **)&pGetFgUser, logf) ||
         resolve_prx_sym(audio_mod, "sceAudioInInit",                 (void **)&pAudioInInit, logf) ||
         resolve_prx_sym(audio_mod, "sceAudioInOpen",                 (void **)&pAudioInOpen, logf) ||
         resolve_prx_sym(audio_mod, "sceAudioInInput",                (void **)&pAudioInInput, logf) ||
@@ -149,13 +169,24 @@ int main(void) {
         if (logf) fclose(logf);
         return 1;
     }
-    (void)sceKernelDlsym(audio_mod, "sceAudioInGetSilentState",   (void **)&pGetSilent);
-    (void)sceKernelDlsym(audio_mod, "sceAudioInIsPadEmbeddedMic", (void **)&pIsPadMic);
+    (void)sceKernelDlsym(user_mod,  "sceUserServiceGetForegroundUser", (void **)&pGetFgUser);
+    (void)sceKernelDlsym(user_mod,  "sceUserServiceGetInitialUser",    (void **)&pGetInitUser);
+    (void)sceKernelDlsym(audio_mod, "sceAudioInGetSilentState",        (void **)&pGetSilent);
+    (void)sceKernelDlsym(audio_mod, "sceAudioInIsPadEmbeddedMic",      (void **)&pIsPadMic);
 
-    (void)pUserInit(NULL);
+    int urc = pUserInit(NULL);
+    if (logf) fprintf(logf, "[ps5_mic_bridge] sceUserServiceInitialize rc=0x%x\n", urc);
+
     int32_t user_id = 0x10000000;
-    int rc = pGetFgUser(&user_id);
-    if (logf) fprintf(logf, "[ps5_mic_bridge] foreground user=0x%x (rc=0x%x)\n", user_id, rc);
+    int rc = -1;
+    if (pGetFgUser) {
+        rc = pGetFgUser(&user_id);
+        if (logf) fprintf(logf, "[ps5_mic_bridge] GetForegroundUser -> user=0x%x (rc=0x%x)\n", user_id, rc);
+    }
+    if (rc < 0 && pGetInitUser) {
+        rc = pGetInitUser(&user_id);
+        if (logf) fprintf(logf, "[ps5_mic_bridge] GetInitialUser -> user=0x%x (rc=0x%x)\n", user_id, rc);
+    }
 
     rc = pAudioInInit();
     if (logf) fprintf(logf, "[ps5_mic_bridge] sceAudioInInit rc=0x%x\n", rc);
@@ -163,7 +194,16 @@ int main(void) {
     int handle = pAudioInOpen(user_id, PS5_AUDIO_IN_TYPE_VOICE_CHAT, 0,
                               PS5_AUDIO_IN_GRAIN, PS5_AUDIO_IN_FREQ, PS5_AUDIO_IN_FORMAT_S16_MONO);
     if (handle < 0) {
-        if (logf) fprintf(logf, "[ps5_mic_bridge] sceAudioInOpen failed: 0x%x\n", handle);
+        if (logf) fprintf(logf, "[ps5_mic_bridge] sceAudioInOpen(type=0,param=0) failed: 0x%x; trying type=1\n", handle);
+        handle = pAudioInOpen(user_id, 1u, 0, PS5_AUDIO_IN_GRAIN, PS5_AUDIO_IN_FREQ, PS5_AUDIO_IN_FORMAT_S16_MONO);
+    }
+    if (handle < 0) {
+        if (logf) fprintf(logf, "[ps5_mic_bridge] sceAudioInOpen(type=1,param=0) failed: 0x%x; trying SYSTEM user\n", handle);
+        handle = pAudioInOpen(0xff, PS5_AUDIO_IN_TYPE_VOICE_CHAT, 0,
+                              PS5_AUDIO_IN_GRAIN, PS5_AUDIO_IN_FREQ, PS5_AUDIO_IN_FORMAT_S16_MONO);
+    }
+    if (handle < 0) {
+        if (logf) fprintf(logf, "[ps5_mic_bridge] All sceAudioInOpen attempts failed: 0x%x\n", handle);
         if (logf) fclose(logf);
         return 1;
     }
@@ -234,6 +274,16 @@ int main(void) {
             (void)sendto(sock, &pkt, sizeof(pkt), 0, (const struct sockaddr *)&dst, sizeof(dst));
             accum = 0;
             ++total_pkts;
+
+            if ((total_pkts == 1 || (total_pkts % 500) == 0) && logf) {
+                int peak = 0;
+                for (uint32_t k = 0; k < PS5_PKT_FRAMES; ++k) {
+                    int v = pkt.pcm[k] < 0 ? -pkt.pcm[k] : pkt.pcm[k];
+                    if (v > peak) peak = v;
+                }
+                fprintf(logf, "[ps5_mic_bridge] pkts=%llu peak=%d muted=%u\n",
+                        (unsigned long long)total_pkts, peak, (unsigned)(flags & PS5M_FLAG_MUTED));
+            }
 
             if ((total_pkts % 200) == 0 && file_exists("/data/ps5buddy/mic_bridge.stop")) {
                 break;
