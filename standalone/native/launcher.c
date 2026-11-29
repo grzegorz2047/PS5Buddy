@@ -82,14 +82,15 @@ int main(int argc, char **argv)
         if (!file_ready(STORAGE_ROOT PROFILE_INDEX) || !file_ready(STORAGE_ROOT APP_EXE)) {
             const char *failed_step = "storage-seed";
             if (ps5buddy_prepare_storage(SEED_ROOT, STORAGE_PARENT, STORAGE_ROOT, &failed_step) != 0) {
-                boot_log(failed_step, errno);
-                (void)sceSystemServiceLoadExec(targets[1], NULL);
-                return 1;
-            }
-            if (!file_ready(STORAGE_ROOT PROFILE_INDEX) || !file_ready(STORAGE_ROOT APP_EXE)) {
-                boot_log("app-seed-incomplete", errno);
-                (void)sceSystemServiceLoadExec(targets[1], NULL);
-                return 1;
+                if (errno == EPERM || errno == EACCES) {
+                    /* Under PS5 UID 1 sandbox, populating /data can fail with EPERM;
+                     * pw_runner.bin seeds /data/homebrew/PPSA83602 immediately after Lapy elevates to UID 0. */
+                    boot_log("storage-seed-deferred", errno);
+                } else {
+                    boot_log(failed_step, errno);
+                    (void)sceSystemServiceLoadExec(targets[1], NULL);
+                    return 1;
+                }
             }
         } else {
             const char *failed_step = "runtime-sync";

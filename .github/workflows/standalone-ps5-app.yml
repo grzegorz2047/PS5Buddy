@@ -21,7 +21,7 @@ on:
     inputs:
       content_version:
         description: "PS5 param.json contentVersion (NN.NNN.NNN)"
-        default: "01.000.001"
+        default: "01.000.002"
         required: false
         type: string
 
@@ -196,7 +196,7 @@ jobs:
       - name: Build PPSA83602.ffpkg (UFS2) & PPSA83602.zip (ProsperoStore)
         run: |
           set -euo pipefail
-          cv="${{ inputs.content_version || '01.000.001' }}"
+          cv="${{ inputs.content_version || '01.000.002' }}"
           bash tools/build-standalone-ffpkg.sh \
             --runtime .work/runtime-in \
             --content-version "$cv" \
