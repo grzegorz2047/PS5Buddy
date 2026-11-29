@@ -22,20 +22,16 @@
 #include <time.h>
 #include <unistd.h>
 
-/* PS5 dynamic loader syscalls / libkernel exports */
-extern int sceKernelLoadStartModule(const char *path, size_t args, const void *argp,
-                                    uint32_t flags, const void *opts, int *res);
-extern int sceKernelDlsym(int handle, const char *symbol, void **addr);
-
-typedef int (*fn_sceUserServiceInitialize)(const void *params);
-typedef int (*fn_sceUserServiceGetForegroundUser)(int32_t *user_id);
-typedef int (*fn_sceAudioInInit)(void);
-typedef int (*fn_sceAudioInOpen)(int user_id, uint32_t type, uint32_t index,
-                                 uint32_t len, uint32_t freq, uint32_t param);
-typedef int (*fn_sceAudioInInput)(int handle, void *dest);
-typedef int (*fn_sceAudioInGetSilentState)(int handle);
-typedef int (*fn_sceAudioInIsPadEmbeddedMic)(int handle);
-typedef int (*fn_sceAudioInClose)(int handle);
+/* Direct PS5 system library imports (resolved via ps5-payload-sdk NID stubs by elfldr) */
+extern int sceUserServiceInitialize(const void *params);
+extern int sceUserServiceGetForegroundUser(int32_t *user_id);
+extern int sceUserServiceGetInitialUser(int32_t *user_id);
+extern int sceAudioInInit(void);
+extern int sceAudioInOpen(int user_id, uint32_t type, uint32_t index,
+                          uint32_t len, uint32_t freq, uint32_t param);
+extern int sceAudioInInput(int handle, void *dest);
+extern int sceAudioInGetSilentState(int handle);
+extern int sceAudioInClose(int handle);
 
 #define PS5_AUDIO_IN_TYPE_VOICE_CHAT 0u
 #define PS5_AUDIO_IN_FORMAT_S16_MONO 0u
@@ -95,36 +91,6 @@ static void load_target_endpoint(char *ip_out, size_t ip_sz, uint16_t *port_out)
     fclose(f);
 }
 
-static int load_system_module(const char *name, FILE *logf) {
-    static const char *const prefixes[] = {
-        "/system/common/lib/",
-        "/system/priv/lib/",
-        ""
-    };
-    int last_rc = -1;
-    char path[256];
-    for (size_t i = 0; i < sizeof(prefixes) / sizeof(prefixes[0]); ++i) {
-        snprintf(path, sizeof(path), "%s%s", prefixes[i], name);
-        int h = sceKernelLoadStartModule(path, 0, NULL, 0, NULL, NULL);
-        if (h >= 0) {
-            if (logf) fprintf(logf, "[ps5_mic_bridge] Loaded %s -> handle=0x%x\n", path, h);
-            return h;
-        }
-        last_rc = h;
-    }
-    if (logf) fprintf(logf, "[ps5_mic_bridge] Failed to load %s (last_rc=0x%x)\n", name, last_rc);
-    return last_rc;
-}
-
-static int resolve_prx_sym(int mod, const char *name, void **out, FILE *logf) {
-    int rc = sceKernelDlsym(mod, name, out);
-    if (rc < 0 || !*out) {
-        if (logf) fprintf(logf, "[ps5_mic_bridge] dlsym(%s) failed: 0x%x\n", name, rc);
-        return -1;
-    }
-    return 0;
-}
-
 static int16_t clamp16(float v) {
     if (v > 32767.0f) return 32767;
     if (v < -32768.0f) return -32768;
@@ -144,63 +110,30 @@ int main(void) {
         fprintf(logf, "[ps5_mic_bridge] Starting native PS5 DualSense mic bridge...\n");
     }
 
-    int user_mod = load_system_module("libSceUserService.sprx", logf);
-    int audio_mod = load_system_module("libSceAudioIn.sprx", logf);
-    if (user_mod < 0 || audio_mod < 0) {
-        if (logf) fclose(logf);
-        return 1;
-    }
-
-    fn_sceUserServiceInitialize        pUserInit = NULL;
-    fn_sceUserServiceGetForegroundUser pGetFgUser = NULL;
-    fn_sceUserServiceGetForegroundUser pGetInitUser = NULL;
-    fn_sceAudioInInit                  pAudioInInit = NULL;
-    fn_sceAudioInOpen                  pAudioInOpen = NULL;
-    fn_sceAudioInInput                 pAudioInInput = NULL;
-    fn_sceAudioInGetSilentState        pGetSilent = NULL;
-    fn_sceAudioInIsPadEmbeddedMic      pIsPadMic = NULL;
-    fn_sceAudioInClose                 pAudioInClose = NULL;
-
-    if (resolve_prx_sym(user_mod,  "sceUserServiceInitialize",       (void **)&pUserInit, logf) ||
-        resolve_prx_sym(audio_mod, "sceAudioInInit",                 (void **)&pAudioInInit, logf) ||
-        resolve_prx_sym(audio_mod, "sceAudioInOpen",                 (void **)&pAudioInOpen, logf) ||
-        resolve_prx_sym(audio_mod, "sceAudioInInput",                (void **)&pAudioInInput, logf) ||
-        resolve_prx_sym(audio_mod, "sceAudioInClose",                (void **)&pAudioInClose, logf)) {
-        if (logf) fclose(logf);
-        return 1;
-    }
-    (void)sceKernelDlsym(user_mod,  "sceUserServiceGetForegroundUser", (void **)&pGetFgUser);
-    (void)sceKernelDlsym(user_mod,  "sceUserServiceGetInitialUser",    (void **)&pGetInitUser);
-    (void)sceKernelDlsym(audio_mod, "sceAudioInGetSilentState",        (void **)&pGetSilent);
-    (void)sceKernelDlsym(audio_mod, "sceAudioInIsPadEmbeddedMic",      (void **)&pIsPadMic);
-
-    int urc = pUserInit(NULL);
+    int urc = sceUserServiceInitialize(NULL);
     if (logf) fprintf(logf, "[ps5_mic_bridge] sceUserServiceInitialize rc=0x%x\n", urc);
 
     int32_t user_id = 0x10000000;
-    int rc = -1;
-    if (pGetFgUser) {
-        rc = pGetFgUser(&user_id);
-        if (logf) fprintf(logf, "[ps5_mic_bridge] GetForegroundUser -> user=0x%x (rc=0x%x)\n", user_id, rc);
-    }
-    if (rc < 0 && pGetInitUser) {
-        rc = pGetInitUser(&user_id);
+    int rc = sceUserServiceGetForegroundUser(&user_id);
+    if (logf) fprintf(logf, "[ps5_mic_bridge] GetForegroundUser -> user=0x%x (rc=0x%x)\n", user_id, rc);
+    if (rc < 0) {
+        rc = sceUserServiceGetInitialUser(&user_id);
         if (logf) fprintf(logf, "[ps5_mic_bridge] GetInitialUser -> user=0x%x (rc=0x%x)\n", user_id, rc);
     }
 
-    rc = pAudioInInit();
+    rc = sceAudioInInit();
     if (logf) fprintf(logf, "[ps5_mic_bridge] sceAudioInInit rc=0x%x\n", rc);
 
-    int handle = pAudioInOpen(user_id, PS5_AUDIO_IN_TYPE_VOICE_CHAT, 0,
-                              PS5_AUDIO_IN_GRAIN, PS5_AUDIO_IN_FREQ, PS5_AUDIO_IN_FORMAT_S16_MONO);
+    int handle = sceAudioInOpen(user_id, PS5_AUDIO_IN_TYPE_VOICE_CHAT, 0,
+                                PS5_AUDIO_IN_GRAIN, PS5_AUDIO_IN_FREQ, PS5_AUDIO_IN_FORMAT_S16_MONO);
     if (handle < 0) {
         if (logf) fprintf(logf, "[ps5_mic_bridge] sceAudioInOpen(type=0,param=0) failed: 0x%x; trying type=1\n", handle);
-        handle = pAudioInOpen(user_id, 1u, 0, PS5_AUDIO_IN_GRAIN, PS5_AUDIO_IN_FREQ, PS5_AUDIO_IN_FORMAT_S16_MONO);
+        handle = sceAudioInOpen(user_id, 1u, 0, PS5_AUDIO_IN_GRAIN, PS5_AUDIO_IN_FREQ, PS5_AUDIO_IN_FORMAT_S16_MONO);
     }
     if (handle < 0) {
         if (logf) fprintf(logf, "[ps5_mic_bridge] sceAudioInOpen(type=1,param=0) failed: 0x%x; trying SYSTEM user\n", handle);
-        handle = pAudioInOpen(0xff, PS5_AUDIO_IN_TYPE_VOICE_CHAT, 0,
-                              PS5_AUDIO_IN_GRAIN, PS5_AUDIO_IN_FREQ, PS5_AUDIO_IN_FORMAT_S16_MONO);
+        handle = sceAudioInOpen(0xff, PS5_AUDIO_IN_TYPE_VOICE_CHAT, 0,
+                                PS5_AUDIO_IN_GRAIN, PS5_AUDIO_IN_FREQ, PS5_AUDIO_IN_FORMAT_S16_MONO);
     }
     if (handle < 0) {
         if (logf) fprintf(logf, "[ps5_mic_bridge] All sceAudioInOpen attempts failed: 0x%x\n", handle);
@@ -208,8 +141,7 @@ int main(void) {
         return 1;
     }
 
-    int pad_mic = pIsPadMic ? pIsPadMic(handle) : -1;
-    if (logf) fprintf(logf, "[ps5_mic_bridge] Opened AudioIn handle=%d (pad_embedded_mic=%d)\n", handle, pad_mic);
+    if (logf) fprintf(logf, "[ps5_mic_bridge] Opened AudioIn handle=%d\n", handle);
 
     char target_ip[64];
     uint16_t target_port = 24001;
@@ -218,7 +150,7 @@ int main(void) {
     int sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
     if (sock < 0) {
         if (logf) fprintf(logf, "[ps5_mic_bridge] socket() failed errno=%d\n", errno);
-        pAudioInClose(handle);
+        sceAudioInClose(handle);
         if (logf) fclose(logf);
         return 1;
     }
@@ -247,7 +179,7 @@ int main(void) {
     uint64_t total_pkts = 0;
 
     while (!g_stop) {
-        rc = pAudioInInput(handle, raw48);
+        rc = sceAudioInInput(handle, raw48);
         if (rc < 0) {
             struct timespec ts = {0, 10000000L}; /* 10 ms */
             nanosleep(&ts, NULL);
@@ -266,7 +198,7 @@ int main(void) {
 
         if (accum >= PS5_PKT_FRAMES) {
             uint16_t flags = 0;
-            if (pGetSilent && pGetSilent(handle) != 0) {
+            if (sceAudioInGetSilentState(handle) != 0) {
                 flags |= PS5M_FLAG_MUTED;
             }
             pkt.hdr.seq = seq++;
@@ -297,6 +229,6 @@ int main(void) {
         fclose(logf);
     }
     close(sock);
-    pAudioInClose(handle);
+    sceAudioInClose(handle);
     return 0;
 }

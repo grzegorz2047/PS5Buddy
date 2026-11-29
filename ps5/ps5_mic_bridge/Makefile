@@ -7,7 +7,7 @@ endif
 
 CC      := $(PS5_PAYLOAD_SDK)/bin/prospero-clang
 CFLAGS  := -std=gnu11 -O2 -Wall -Wextra -Werror
-LDFLAGS :=
+LDFLAGS := -lSceUserService -lSceAudioIn
 
 TARGET  := ps5_mic_bridge.elf
 SRCS    := ps5_mic_bridge.c
