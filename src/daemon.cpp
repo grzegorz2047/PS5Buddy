@@ -546,6 +546,7 @@ void VoiceDaemon::worker_loop() {
                     hs.phone_call_active = web_call_active_.load(std::memory_order_relaxed);
                     if (web_server_) {
                         hs.phone_url = web_server_->advertised_url();
+                        hs.setup_url = web_server_->setup_url();
                         hs.phone_peer = web_server_->active_peer_ip();
                     }
                     hs.frames_sent = cur_tx;

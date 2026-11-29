@@ -59,6 +59,7 @@ public:
     bool is_call_active() const noexcept;
     std::string active_peer_ip() const;
     std::string advertised_url() const;
+    std::string setup_url() const;
 
     // Non-blocking broadcasts from VoiceDaemon threads to the active browser phone call
     void broadcast_audio(const int16_t* pcm24k_mono, size_t samples);

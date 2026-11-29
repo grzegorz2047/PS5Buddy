@@ -1,4 +1,5 @@
 #include "ps5buddy/hud_window.hpp"
+#include "ps5buddy/qr_code.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -111,6 +112,11 @@ struct HudWindow::Impl {
     HFONT font_badge = nullptr;
     HFONT font_meta = nullptr;
     HFONT font_transcript = nullptr;
+    HFONT font_qr_step = nullptr;
+
+    // Cached QR code for TV setup card (re-encoded only when setup_url changes)
+    std::string cached_qr_url;
+    QrCode cached_qr;
 
     void create_fonts() {
         font_title = CreateFontW(38, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
@@ -125,6 +131,9 @@ struct HudWindow::Impl {
         font_transcript = CreateFontW(40, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
                                       DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
                                       CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
+        font_qr_step = CreateFontW(24, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+                                   DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                                   CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
     }
 
     void destroy_fonts() {
@@ -132,6 +141,7 @@ struct HudWindow::Impl {
         if (font_badge) { DeleteObject(font_badge); font_badge = nullptr; }
         if (font_meta) { DeleteObject(font_meta); font_meta = nullptr; }
         if (font_transcript) { DeleteObject(font_transcript); font_transcript = nullptr; }
+        if (font_qr_step) { DeleteObject(font_qr_step); font_qr_step = nullptr; }
     }
 
     void paint(HWND wnd) {
@@ -212,9 +222,15 @@ struct HudWindow::Impl {
                    s.ai_speaking ? RGB(155, 89, 182) : RGB(80, 110, 160),
                    font_badge, L"HARU-4B OUTPUT (PS5 AudioOut)", ai_badge);
 
-        // 3. Large Live Transcript Panel
+        // 3. Large Live Transcript Panel (+ right-side Phone Setup QR Card when web call server is enabled)
         const int footer_h = 56;
-        RECT trans_r = {pad, meters_top + meters_h + 20, w - pad, h - pad - footer_h - 14};
+        const int main_top = meters_top + meters_h + 20;
+        const int main_bottom = h - pad - footer_h - 14;
+        const bool show_qr_panel = (!s.setup_url.empty() && w >= 960);
+        const int qr_panel_w = show_qr_panel ? std::min<int>(430, (w - pad * 2) / 3) : 0;
+        const int trans_right = show_qr_panel ? (w - pad - qr_panel_w - 20) : (w - pad);
+
+        RECT trans_r = {pad, main_top, trans_right, main_bottom};
         fill_rounded_panel(dc, trans_r, RGB(15, 20, 32), RGB(44, 58, 86), 16);
 
         RECT trans_hdr = {trans_r.left + 24, trans_r.top + 14, trans_r.right - 24, trans_r.top + 50};
@@ -268,6 +284,79 @@ struct HudWindow::Impl {
                 DrawTextW(dc, p.text.c_str(), -1, &pr, DT_LEFT | DT_TOP | DT_WORDBREAK);
                 y += p.height + kParaGap;
             }
+        }
+
+        // Right-side Beginner Phone QR Setup Card (scannable directly from the couch!)
+        if (show_qr_panel) {
+            if (cached_qr_url != s.setup_url) {
+                cached_qr_url = s.setup_url;
+                cached_qr = encode_qr_code(s.setup_url);
+            }
+
+            RECT qr_card = {trans_right + 20, main_top, w - pad, main_bottom};
+            const COLORREF card_border = s.phone_call_active ? RGB(34, 197, 94) : RGB(62, 118, 210);
+            fill_rounded_panel(dc, qr_card, RGB(17, 24, 40), card_border, 16);
+
+            RECT qr_hdr = {qr_card.left + 20, qr_card.top + 16, qr_card.right - 20, qr_card.top + 52};
+            SelectObject(dc, font_badge);
+            SetTextColor(dc, s.phone_call_active ? RGB(96, 245, 175) : RGB(147, 197, 253));
+            DrawTextW(dc, s.phone_call_active ? L"TELEFON PO\u0141\u0104CZONY" : L"ZADZWO\u0143 Z TELEFONU",
+                      -1, &qr_hdr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+
+            const int card_inner_w = (qr_card.right - qr_card.left) - 44;
+            const int card_avail_h = (qr_card.bottom - qr_card.top) - 270;
+            const int box_side = std::max<int>(160, std::min<int>(336, std::min<int>(card_inner_w, card_avail_h)));
+            const int box_x = qr_card.left + ((qr_card.right - qr_card.left) - box_side) / 2;
+            const int box_y = qr_hdr.bottom + 14;
+            RECT white_box = {box_x, box_y, box_x + box_side, box_y + box_side};
+            fill_rounded_panel(dc, white_box, RGB(255, 255, 255), RGB(255, 255, 255), 16);
+
+            if (cached_qr.valid()) {
+                constexpr int kQuiet = 3;
+                const int grid = cached_qr.size + kQuiet * 2;
+                const int mod_px = std::max<int>(2, (box_side - 16) / grid);
+                const int qr_px = mod_px * cached_qr.size;
+                const int ox = box_x + (box_side - qr_px) / 2;
+                const int oy = box_y + (box_side - qr_px) / 2;
+                HBRUSH dark_br = CreateSolidBrush(RGB(11, 17, 32));
+                for (int my = 0; my < cached_qr.size; ++my) {
+                    for (int mx = 0; mx < cached_qr.size; ++mx) {
+                        if (cached_qr.at(mx, my)) {
+                            RECT mr = {ox + mx * mod_px, oy + my * mod_px,
+                                       ox + (mx + 1) * mod_px, oy + (my + 1) * mod_px};
+                            FillRect(dc, &mr, dark_br);
+                        }
+                    }
+                }
+                DeleteObject(dark_br);
+            }
+
+            // URL pill below QR code
+            RECT url_r = {qr_card.left + 16, white_box.bottom + 14, qr_card.right - 16, white_box.bottom + 46};
+            SelectObject(dc, font_meta);
+            SetTextColor(dc, RGB(125, 211, 252));
+            const std::wstring wurl = utf8_to_wide(s.setup_url);
+            DrawTextW(dc, wurl.c_str(), -1, &url_r, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+
+            // Friendly 3-step instructions for beginners
+            RECT steps_r = {qr_card.left + 24, url_r.bottom + 12, qr_card.right - 24, qr_card.bottom - 60};
+            SelectObject(dc, font_qr_step);
+            SetTextColor(dc, RGB(215, 226, 242));
+            DrawTextW(dc,
+                      L"1. Zeskanuj QR aparatem telefonu\n"
+                      L"2. Zatwierd\u017a profil (tylko raz)\n"
+                      L"3. Kliknij Zadzwo\u0144 i rozmawiaj!",
+                      -1, &steps_r, DT_LEFT | DT_TOP | DT_WORDBREAK);
+
+            // Bottom status strip inside QR card
+            RECT qr_stat = {qr_card.left + 20, qr_card.bottom - 52, qr_card.right - 20, qr_card.bottom - 16};
+            fill_rounded_panel(dc, qr_stat, RGB(12, 18, 30), card_border, 12);
+            SelectObject(dc, font_meta);
+            SetTextColor(dc, s.phone_call_active ? RGB(96, 245, 175) : RGB(165, 185, 215));
+            const std::wstring stat_txt = s.phone_call_active
+                ? utf8_to_wide("LIVE: " + s.phone_peer)
+                : L"Ta sama sie\u0107 Wi-Fi \u00b7 Gotowy";
+            DrawTextW(dc, stat_txt.c_str(), -1, &qr_stat, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
         }
 
         // 4. Footer telemetry bar

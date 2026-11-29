@@ -4,6 +4,7 @@
 #include "ps5buddy/dualsense_hid.hpp"
 #include "ps5buddy/http_client.hpp"
 #include "ps5buddy/memory_watchdog.hpp"
+#include "ps5buddy/qr_code.hpp"
 #include "ps5buddy/resampler.hpp"
 #include "ps5buddy/ring_buffer.hpp"
 #include "ps5buddy/vad.hpp"
@@ -968,6 +969,153 @@ void test_web_call_server_full_duplex() {
     std::printf("[PASS] test_web_call_server_full_duplex\n");
 }
 
+void test_qr_code_iso18004_decode_and_svg() {
+    auto gf_mul = [](uint8_t a, uint8_t b) -> uint8_t {
+        uint8_t r = 0;
+        for (int i = 0; i < 8; ++i) {
+            if (b & 1u) r ^= a;
+            const bool hi = (a & 0x80u) != 0;
+            a = static_cast<uint8_t>(a << 1);
+            if (hi) a ^= 0x1Du;
+            b >>= 1;
+        }
+        return r;
+    };
+
+    auto verify_qr = [&](const std::string& input, int expected_ver, int data_cw, int ec_per_blk, int blocks, int align_c) {
+        const ps5buddy::QrCode qr = ps5buddy::encode_qr_code(input);
+        CHECK(qr.valid(), "QR code valid");
+        CHECK(qr.version == expected_ver, "QR version matches expected");
+        const int sz = qr.size;
+        CHECK(sz == expected_ver * 4 + 17, "QR size == 4*ver+17");
+        CHECK(qr.at(8, sz - 8), "QR always-dark module set");
+
+        // Verify both format info copies match and decode EC=M (00) + mask
+        uint32_t fmt1 = 0;
+        for (int i = 0; i <= 5; ++i) fmt1 |= (qr.at(8, i) ? 1u : 0u) << i;
+        fmt1 |= (qr.at(8, 7) ? 1u : 0u) << 6;
+        fmt1 |= (qr.at(8, 8) ? 1u : 0u) << 7;
+        fmt1 |= (qr.at(7, 8) ? 1u : 0u) << 8;
+        for (int i = 9; i < 15; ++i) fmt1 |= (qr.at(14 - i, 8) ? 1u : 0u) << i;
+
+        uint32_t fmt2 = 0;
+        for (int i = 0; i < 8; ++i) fmt2 |= (qr.at(sz - 1 - i, 8) ? 1u : 0u) << i;
+        for (int i = 8; i < 15; ++i) fmt2 |= (qr.at(8, sz - 15 + i) ? 1u : 0u) << i;
+
+        CHECK(fmt1 == fmt2, "Both QR format info copies match identically");
+        const uint32_t unmasked_fmt = fmt1 ^ 0x5412u;
+        const int ec_bits = static_cast<int>((unmasked_fmt >> 13) & 3u);
+        const int mask = static_cast<int>((unmasked_fmt >> 10) & 7u);
+        CHECK(ec_bits == 0 && mask == qr.mask, "Format info decodes EC=M and selected mask");
+
+        // Mark function modules independently
+        std::vector<uint8_t> func(static_cast<size_t>(sz * sz), 0);
+        auto mark_rect = [&](int x0, int y0, int x1, int y1) {
+            for (int y = std::max(0, y0); y <= std::min(sz - 1, y1); ++y)
+                for (int x = std::max(0, x0); x <= std::min(sz - 1, x1); ++x)
+                    func[static_cast<size_t>(y * sz + x)] = 1;
+        };
+        mark_rect(0, 0, 8, 8);
+        mark_rect(sz - 8, 0, sz - 1, 8);
+        mark_rect(0, sz - 8, 8, sz - 1);
+        for (int i = 0; i < sz; ++i) {
+            func[static_cast<size_t>(6 * sz + i)] = 1;
+            func[static_cast<size_t>(i * sz + 6)] = 1;
+        }
+        if (align_c > 0) mark_rect(align_c - 2, align_c - 2, align_c + 2, align_c + 2);
+
+        auto mask_fn = [&](int x, int y) -> bool {
+            switch (mask) {
+                case 0: return ((y + x) % 2) == 0;
+                case 1: return (y % 2) == 0;
+                case 2: return (x % 3) == 0;
+                case 3: return ((y + x) % 3) == 0;
+                case 4: return (((y / 2) + (x / 3)) % 2) == 0;
+                case 5: return (((y * x) % 2) + ((y * x) % 3)) == 0;
+                case 6: return ((((y * x) % 2) + ((y * x) % 3)) % 2) == 0;
+                case 7: return ((((y + x) % 2) + ((y * x) % 3)) % 2) == 0;
+                default: return false;
+            }
+        };
+
+        // Read back zig-zag data + EC codewords
+        std::vector<uint8_t> raw_bits;
+        bool up = true;
+        for (int right = sz - 1; right >= 1; right -= 2) {
+            if (right == 6) right = 5;
+            for (int step = 0; step < sz; ++step) {
+                const int y = up ? (sz - 1 - step) : step;
+                for (int dx = 0; dx < 2; ++dx) {
+                    const int x = right - dx;
+                    if (!func[static_cast<size_t>(y * sz + x)]) {
+                        const bool bit = qr.at(x, y) ^ mask_fn(x, y);
+                        raw_bits.push_back(bit ? 1u : 0u);
+                    }
+                }
+            }
+            up = !up;
+        }
+
+        const int total_cw = data_cw + ec_per_blk * blocks;
+        CHECK(static_cast<int>(raw_bits.size()) >= total_cw * 8, "Enough QR data+EC bits read");
+        std::vector<uint8_t> cw(static_cast<size_t>(total_cw), 0);
+        for (int i = 0; i < total_cw; ++i) {
+            uint8_t b = 0;
+            for (int k = 0; k < 8; ++k) b = static_cast<uint8_t>((b << 1) | raw_bits[static_cast<size_t>(i * 8 + k)]);
+            cw[static_cast<size_t>(i)] = b;
+        }
+
+        // De-interleave blocks & verify Reed-Solomon syndromes C(alpha^j) == 0 for every block & root!
+        const int blk_data = data_cw / blocks;
+        std::vector<uint8_t> recovered_data;
+        for (int b = 0; b < blocks; ++b) {
+            std::vector<uint8_t> poly;
+            for (int i = 0; i < blk_data; ++i) {
+                const uint8_t d = cw[static_cast<size_t>(i * blocks + b)];
+                poly.push_back(d);
+                recovered_data.push_back(d);
+            }
+            for (int i = 0; i < ec_per_blk; ++i) {
+                poly.push_back(cw[static_cast<size_t>(data_cw + i * blocks + b)]);
+            }
+            uint8_t root = 1;
+            for (int r = 0; r < ec_per_blk; ++r) {
+                uint8_t eval = 0;
+                for (uint8_t coef : poly) eval = gf_mul(eval, root) ^ coef;
+                CHECK(eval == 0, "Reed-Solomon syndrome must be 0");
+                root = gf_mul(root, 0x02u);
+            }
+        }
+
+        // Parse Byte-mode header (4-bit mode == 0x4, 8-bit length, payload)
+        auto get_bit = [&](size_t idx) -> uint8_t {
+            return static_cast<uint8_t>((recovered_data[idx >> 3] >> (7 - (idx & 7))) & 1u);
+        };
+        auto read_bits = [&](size_t& pos, int n) -> uint32_t {
+            uint32_t v = 0;
+            for (int i = 0; i < n; ++i) v = (v << 1) | get_bit(pos++);
+            return v;
+        };
+        size_t p = 0;
+        CHECK(read_bits(p, 4) == 0x4u, "Decoded QR mode is Byte (0100)");
+        const uint32_t len = read_bits(p, 8);
+        CHECK(len == input.size(), "Decoded QR length matches input");
+        std::string decoded;
+        for (uint32_t i = 0; i < len; ++i) decoded.push_back(static_cast<char>(read_bits(p, 8)));
+        CHECK(decoded == input, "Decoded QR string matches input byte-for-byte");
+
+        const std::string svg = qr.to_svg(4);
+        CHECK(svg.find("<svg") == 0 && svg.find("</svg>") != std::string::npos, "QR SVG well-formed");
+    };
+
+    verify_qr("http://192.168.1.170:8765/", 2, 28, 16, 1, 18);
+    verify_qr("https://192.168.1.170:8443/", 3, 44, 26, 1, 22);
+    verify_qr("https://192.168.1.170:8443/setup?device=iphone&mode=beginner", 4, 64, 18, 2, 26);
+    verify_qr("https://192.168.1.170:8443/setup?device=iphone&lang=pl&very_long_test_url_for_four_blocks=1", 6, 108, 16, 4, 34);
+
+    std::printf("[PASS] test_qr_code_iso18004_decode_and_svg (V2/V3/V4/V6 RS-verified)\n");
+}
+
 } // namespace
 
 int main() {
@@ -985,6 +1133,7 @@ int main() {
     test_udp_forward_to_receiver();
     test_ws_server_frame_and_json_escape();
     test_web_call_server_full_duplex();
+    test_qr_code_iso18004_decode_and_svg();
 
     if (g_failed > 0) {
         std::fprintf(stderr, "\nTotal failures: %d\n", g_failed);

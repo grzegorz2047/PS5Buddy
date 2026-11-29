@@ -1,6 +1,8 @@
 #include "ps5buddy/web_call_server.hpp"
+#include "ps5buddy/qr_code.hpp"
 #include "ps5buddy/ws_client.hpp"
 #include "web_call_ui.hpp"
+#include "web_setup_ui.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -433,6 +435,7 @@ struct WebCallServer::Impl {
     WebCallConfig cfg;
     WebCallCallbacks cbs;
     std::string html_page;
+    std::string setup_html_page;
     std::string ca_cert_bytes;
     std::string lan_ip = "127.0.0.1";
 
@@ -560,12 +563,16 @@ struct WebCallServer::Impl {
     }
 
     void send_http_response(ConnStream& st, int code, const char* reason,
-                            const char* content_type, const std::string& body) {
+                            const char* content_type, const std::string& body,
+                            bool cors = false) {
         std::ostringstream oss;
         oss << "HTTP/1.1 " << code << " " << reason << "\r\n"
             << "Content-Type: " << content_type << "\r\n"
-            << "Content-Length: " << body.size() << "\r\n"
-            << "Cache-Control: no-store\r\n"
+            << "Content-Length: " << body.size() << "\r\n";
+        if (cors) {
+            oss << "Access-Control-Allow-Origin: *\r\n";
+        }
+        oss << "Cache-Control: no-store\r\n"
             << "Connection: close\r\n\r\n";
         const std::string hdr = oss.str();
         (void)st.write_all(reinterpret_cast<const uint8_t*>(hdr.data()), hdr.size());
@@ -793,8 +800,15 @@ struct WebCallServer::Impl {
             if (st.write_all(reinterpret_cast<const uint8_t*>(resp_str.data()), resp_str.size())) {
                 run_ws_call_session(st, peer_ip, std::move(leftover));
             }
-        } else if (method == "GET" && (path == "/" || path == "/index.html" || path == "/phone")) {
+        } else if (method == "GET" && (path == "/setup" || path == "/start" || path == "/qr")) {
+            send_http_response(st, 200, "OK", "text/html; charset=utf-8", setup_html_page);
+        } else if (method == "GET" && (path == "/call" || path == "/phone")) {
             send_http_response(st, 200, "OK", "text/html; charset=utf-8", html_page);
+        } else if (method == "GET" && (path == "/" || path == "/index.html")) {
+            // Plain HTTP when HTTPS is active -> friendly Beginner Setup Wizard + QR (no SSL warning!).
+            // HTTPS (or HTTP-only mode) -> direct Phone Call dialer!
+            const std::string& page = (!use_tls && https_active.load()) ? setup_html_page : html_page;
+            send_http_response(st, 200, "OK", "text/html; charset=utf-8", page);
         } else if (method == "GET" && (path == "/ca.cer" || path == "/cert" || path == "/ca.crt")) {
             if (!ca_cert_bytes.empty()) {
                 std::ostringstream oss;
@@ -811,7 +825,7 @@ struct WebCallServer::Impl {
                 send_http_response(st, 404, "Not Found", "text/plain; charset=utf-8", "CA certificate not found");
             }
         } else if (method == "GET" && path == "/api/status") {
-            send_http_response(st, 200, "OK", "application/json; charset=utf-8", build_status_json());
+            send_http_response(st, 200, "OK", "application/json; charset=utf-8", build_status_json(), true);
         } else if (method == "GET" && path == "/favicon.ico") {
             send_http_response(st, 204, "No Content", "image/x-icon", "");
         } else {
@@ -895,6 +909,20 @@ bool WebCallServer::start(const WebCallConfig& cfg, WebCallCallbacks cbs) {
 
     const uint16_t advertised_tls_port = impl_->https_active.load() ? cfg.https_port : 0;
     impl_->html_page = web_ui::build_web_call_html(cfg.bot_name, advertised_tls_port);
+
+    const std::string setup_url_str =
+        (cfg.http_port > 0)
+            ? ("http://" + impl_->lan_ip + ":" + std::to_string(cfg.http_port) + "/")
+            : ("https://" + impl_->lan_ip + ":" + std::to_string(cfg.https_port) + "/setup");
+    const std::string call_url_str =
+        (advertised_tls_port > 0)
+            ? ("https://" + impl_->lan_ip + ":" + std::to_string(advertised_tls_port) + "/")
+            : ("http://" + impl_->lan_ip + ":" + std::to_string(cfg.http_port) + "/call");
+    const QrCode qr_setup = encode_qr_code(setup_url_str);
+    const QrCode qr_call = encode_qr_code(call_url_str);
+    impl_->setup_html_page = web_ui::build_web_setup_html(
+        cfg.bot_name, impl_->lan_ip, advertised_tls_port, setup_url_str,
+        qr_setup.to_svg(4), qr_call.to_svg(4));
 
     // Load DER Root CA cert (ca.cer) for 1-tap iPhone/Android profile install via GET /ca.cer
     impl_->ca_cert_bytes.clear();
@@ -1004,6 +1032,16 @@ std::string WebCallServer::advertised_url() const {
     }
     if (impl_->cfg.http_port > 0) {
         return "http://" + impl_->lan_ip + ":" + std::to_string(impl_->cfg.http_port);
+    }
+    return {};
+}
+
+std::string WebCallServer::setup_url() const {
+    if (impl_->cfg.http_port > 0) {
+        return "http://" + impl_->lan_ip + ":" + std::to_string(impl_->cfg.http_port) + "/";
+    }
+    if (impl_->https_active.load() && impl_->cfg.https_port > 0) {
+        return "https://" + impl_->lan_ip + ":" + std::to_string(impl_->cfg.https_port) + "/setup";
     }
     return {};
 }

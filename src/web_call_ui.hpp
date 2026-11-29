@@ -140,7 +140,10 @@ inline const char* kHtmlPart2 = R"PS5HTML(<body>
 <div class="app" id="app">
   <div class="topbar">
     <div class="pill"><span class="dot" id="srvDot"></span><span id="srvLabel">PS5Buddy</span></div>
-    <div class="pill" id="perfPill">PS5 GPU · -- ms</div>
+    <div style="display:flex;gap:6px;align-items:center">
+      <div class="pill" id="perfPill">PS5 GPU · -- ms</div>
+      <a class="pill" href="/setup" style="text-decoration:none;color:#93c5fd" title="Kod QR i instrukcja">QR</a>
+    </div>
   </div>
 
   <div class="banner" id="httpsBanner">
