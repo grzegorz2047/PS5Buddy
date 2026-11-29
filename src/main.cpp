@@ -39,6 +39,8 @@ void print_usage(const char* prog) {
         "  --speech-lib <path>            speech.dll / libspeech.so path for --mode embedded\n"
         "  --model <gguf_path>            Haru-4B GGUF file path (e.g. C:\\PS5Buddy\\Haru-4B-Q6_K.gguf)\n"
         "  --compute-device <dev>         ggml device for embedded mode: auto|Vulkan0|Vulkan1|cpu\n"
+        "  --asr-model <gguf_path>        Optional Qwen3-ASR GGUF for live 'You:' transcription in embedded mode\n"
+        "  --asr-device <dev>             Device for companion ASR (default: cpu)\n"
         "  --cpu                          Force CPU inference in local/embedded mode (default: Vulkan)\n"
         "  --max-seconds <sec>            Max dialogue session length in seconds (default: 120)\n"
         "  --temperature <float>          Sampling temperature (default: 0.45)\n"
@@ -142,6 +144,10 @@ int main(int argc, char** argv) {
             cfg.model_path = need_val("--model");
         } else if (arg == "--compute-device") {
             cfg.compute_device = need_val("--compute-device");
+        } else if (arg == "--asr-model") {
+            cfg.asr_model_path = need_val("--asr-model");
+        } else if (arg == "--asr-device") {
+            cfg.asr_device = need_val("--asr-device");
         } else if (arg == "--mic-udp") {
             cfg.mic_udp_port = static_cast<uint16_t>(std::atoi(need_val("--mic-udp")));
         } else if (arg == "--log-file") {

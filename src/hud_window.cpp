@@ -226,33 +226,45 @@ struct HudWindow::Impl {
             const std::wstring wwait = utf8_to_wide(status_msg);
             DrawTextW(dc, wwait.c_str(), -1, &text_box, DT_LEFT | DT_TOP | DT_WORDBREAK);
         } else {
-            // Render last ~10 paragraphs, keeping the newest speech visible at the bottom
-            std::string combined;
-            const size_t start_idx = (recent.size() > 10) ? (recent.size() - 10) : 0;
-            for (size_t i = start_idx; i < recent.size(); ++i) {
-                if (!combined.empty()) combined += "\r\n\r\n";
-                combined += recent[i];
-            }
-            const std::wstring wtxt = utf8_to_wide(combined);
-            SetTextColor(dc, RGB(240, 245, 255));
+            // Measure paragraphs from newest backwards so the latest conversation always fits cleanly
+            const int avail_h = text_box.bottom - text_box.top;
+            const int box_w = text_box.right - text_box.left;
+            constexpr int kParaGap = 18;
 
-            // Measure height; if taller than box, trim oldest paragraphs until it fits cleanly
-            RECT calc = text_box;
-            DrawTextW(dc, wtxt.c_str(), -1, &calc, DT_LEFT | DT_TOP | DT_WORDBREAK | DT_CALCRECT);
-            size_t trim = start_idx;
-            std::wstring display = wtxt;
-            while ((calc.bottom - calc.top) > (text_box.bottom - text_box.top) && trim + 1 < recent.size()) {
-                ++trim;
-                combined.clear();
-                for (size_t i = trim; i < recent.size(); ++i) {
-                    if (!combined.empty()) combined += "\r\n\r\n";
-                    combined += recent[i];
+            struct MeasuredPara {
+                std::wstring text;
+                COLORREF color;
+                int height;
+            };
+            std::vector<MeasuredPara> visible;
+            int total_h = 0;
+
+            for (size_t idx = recent.size(); idx > 0; --idx) {
+                const std::string& raw = recent[idx - 1];
+                const bool is_user = (raw.rfind("You:", 0) == 0);
+                std::wstring wtxt = utf8_to_wide(raw);
+                RECT calc = {0, 0, box_w, 0};
+                DrawTextW(dc, wtxt.c_str(), -1, &calc, DT_LEFT | DT_TOP | DT_WORDBREAK | DT_CALCRECT);
+                const int ph = std::max<int>(40, calc.bottom - calc.top);
+                const int next_h = total_h + ph + (visible.empty() ? 0 : kParaGap);
+                if (!visible.empty() && next_h > avail_h) {
+                    break;
                 }
-                display = utf8_to_wide(combined);
-                calc = text_box;
-                DrawTextW(dc, display.c_str(), -1, &calc, DT_LEFT | DT_TOP | DT_WORDBREAK | DT_CALCRECT);
+                visible.push_back({std::move(wtxt),
+                                   is_user ? RGB(96, 245, 175) : RGB(238, 244, 255),
+                                   ph});
+                total_h = next_h;
+                if (visible.size() >= 12) break;
             }
-            DrawTextW(dc, display.c_str(), -1, &text_box, DT_LEFT | DT_TOP | DT_WORDBREAK);
+
+            int y = text_box.top;
+            for (size_t i = visible.size(); i > 0; --i) {
+                const auto& p = visible[i - 1];
+                RECT pr = {text_box.left, y, text_box.right, std::min<int>(text_box.bottom, y + p.height + 4)};
+                SetTextColor(dc, p.color);
+                DrawTextW(dc, p.text.c_str(), -1, &pr, DT_LEFT | DT_TOP | DT_WORDBREAK);
+                y += p.height + kParaGap;
+            }
         }
 
         // 4. Footer telemetry bar
@@ -403,11 +415,13 @@ void HudWindow::append_transcript_token(const std::string& speaker, const std::s
     const uint64_t now_ms = GetTickCount64();
     std::lock_guard<std::mutex> lk(impl_->mu);
 
-    // Start a fresh paragraph when speaker changes or after a >2.2s conversational pause
+    // Start a fresh paragraph when speaker changes, for every complete "You" utterance, or after a >2.2s pause
     const bool pause_break = (impl_->last_token_tick_ms != 0 && (now_ms - impl_->last_token_tick_ms) > 2200);
     const bool speaker_changed = (!impl_->active_speaker.empty() && impl_->active_speaker != speaker);
+    const bool whole_utterance = (speaker == "You");
 
-    if ((!impl_->active_line.empty()) && (pause_break || speaker_changed || impl_->active_line.size() > 260)) {
+    if ((!impl_->active_line.empty()) &&
+        (whole_utterance || pause_break || speaker_changed || impl_->active_line.size() > 260)) {
         impl_->lines.push_back(impl_->active_line);
         while (impl_->lines.size() > 40) {
             impl_->lines.pop_front();

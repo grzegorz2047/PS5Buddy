@@ -393,6 +393,7 @@ struct speech_load_params;
 struct speech_model;
 struct speech_request;
 struct speech_dialogue;
+struct speech_result;
 
 using speech_dialogue_callback = int (*)(const float* samples, size_t n_samples, const char* text, void* user_data);
 
@@ -417,10 +418,14 @@ struct SpeechApi {
 
     speech_status (*request_new)(speech_model*, speech_request**) = nullptr;
     void (*request_free)(speech_request*) = nullptr;
+    speech_status (*request_set_audio)(speech_request*, const float*, size_t, int) = nullptr;
     speech_status (*request_set_string)(speech_request*, int, const char*) = nullptr;
     speech_status (*request_set_int)(speech_request*, int, int64_t) = nullptr;
     speech_status (*request_set_float)(speech_request*, int, double) = nullptr;
     speech_status (*request_set_bool)(speech_request*, int, int) = nullptr;
+    speech_status (*transcribe)(speech_request*) = nullptr;
+    const speech_result* (*request_result)(const speech_request*) = nullptr;
+    const char* (*result_text)(const speech_result*) = nullptr;
 
     speech_status (*dialogue_start)(const speech_request*, int, speech_dialogue_callback, void*, speech_dialogue**) = nullptr;
     void (*dialogue_free)(speech_dialogue*) = nullptr;
@@ -515,6 +520,12 @@ struct SpeechApi {
             load_sym("speech_dialogue_free", dialogue_free) &&
             load_sym("speech_dialogue_push", dialogue_push);
 
+        // Optional ASR symbols for live user speech transcription alongside Haru-4B
+        (void)load_sym("speech_request_set_audio", request_set_audio);
+        (void)load_sym("speech_transcribe", transcribe);
+        (void)load_sym("speech_request_result", request_result);
+        (void)load_sym("speech_result_text", result_text);
+
         if (!ok) {
             close();
             return false;
@@ -561,54 +572,72 @@ public:
         low_memory_.store(false);
         set_state(BackendState::Connecting);
         worker_ = std::thread([this]() { inference_loop(); });
+        if (!cfg_.asr_model_path.empty() && api_.transcribe && api_.request_set_audio &&
+            api_.request_result && api_.result_text) {
+            asr_worker_ = std::thread([this]() { asr_loop(); });
+        }
         return true;
     }
 
     void stop() override {
         running_.store(false);
         queue_cv_.notify_all();
+        asr_cv_.notify_all();
+        if (asr_worker_.joinable()) {
+            asr_worker_.join();
+        }
         if (worker_.joinable()) {
             worker_.join();
         }
         unload_model_and_dialogue();
+        if (asr_model_) {
+            api_.model_free(asr_model_);
+            asr_model_ = nullptr;
+        }
         api_.close();
         set_state(BackendState::Disconnected);
     }
 
     bool push_audio_frame(const int16_t* pcm24k_mono,
                           size_t sample_count,
-                          bool /*speech_detected*/) override {
+                          bool speech_detected) override {
         if (!pcm24k_mono || sample_count == 0 || state_.load() != BackendState::Ready) {
             return false;
         }
+        std::vector<float> f32(sample_count);
+        constexpr float kScale = 1.0f / 32768.0f;
+        double sum_sq = 0.0;
+        for (size_t i = 0; i < sample_count; ++i) {
+            const float v = static_cast<float>(pcm24k_mono[i]) * kScale;
+            f32[i] = v;
+            sum_sq += static_cast<double>(v) * v;
+        }
+        // Adaptive speech AGC + soft limiter: brings quiet DualSense/PC mics (~0.01-0.02 RMS)
+        // cleanly into Haru-4B & Qwen3-ASR's sweet spot (~0.11 RMS) without amplifying room noise.
+        const float rms = static_cast<float>(std::sqrt(sum_sq / static_cast<double>(sample_count)));
+        if (rms >= 0.0035f) {
+            const float desired = std::clamp(0.11f / rms, 1.0f, 6.5f);
+            const float alpha = (desired < agc_gain_) ? 0.50f : 0.30f;
+            agc_gain_ += alpha * (desired - agc_gain_);
+        } else {
+            agc_gain_ += 0.04f * (1.0f - agc_gain_);
+        }
+        if (agc_gain_ > 1.05f) {
+            for (float& s : f32) {
+                s = std::tanh(s * agc_gain_ * 1.05f) * 0.94f;
+            }
+        }
+
+        // Feed optional companion Qwen3-ASR utterance buffer for live "You:" HUD transcription
+        if (asr_ready_.load(std::memory_order_relaxed)) {
+            feed_asr_vad_frame(f32, speech_detected || rms >= 0.008f);
+        }
+
         {
             std::lock_guard<std::mutex> lock(queue_mutex_);
             // Keep bounded queue (~1.0s max) so PS5 audio never falls arbitrarily behind
             while (in_queue_.size() >= 8) {
                 in_queue_.pop_front();
-            }
-            std::vector<float> f32(sample_count);
-            constexpr float kScale = 1.0f / 32768.0f;
-            double sum_sq = 0.0;
-            for (size_t i = 0; i < sample_count; ++i) {
-                const float v = static_cast<float>(pcm24k_mono[i]) * kScale;
-                f32[i] = v;
-                sum_sq += static_cast<double>(v) * v;
-            }
-            // Adaptive speech AGC + soft limiter: brings quiet DualSense/PC mics (~0.02 RMS)
-            // cleanly into Haru-4B's training range (~0.10 RMS) without amplifying silent room floor.
-            const float rms = static_cast<float>(std::sqrt(sum_sq / static_cast<double>(sample_count)));
-            if (rms >= 0.0045f) {
-                const float desired = std::clamp(0.10f / rms, 1.0f, 5.5f);
-                const float alpha = (desired < agc_gain_) ? 0.50f : 0.25f;
-                agc_gain_ += alpha * (desired - agc_gain_);
-            } else {
-                agc_gain_ += 0.05f * (1.0f - agc_gain_);
-            }
-            if (agc_gain_ > 1.05f) {
-                for (float& s : f32) {
-                    s = std::tanh(s * agc_gain_ * 1.05f) * 0.94f;
-                }
             }
             in_queue_.push_back(std::move(f32));
         }
@@ -861,11 +890,135 @@ private:
         unload_model_and_dialogue();
     }
 
+    void feed_asr_vad_frame(const std::vector<float>& f32, bool active) {
+        if (active) {
+            if (!asr_in_speech_) {
+                asr_in_speech_ = true;
+                asr_utterance_.clear();
+                for (const auto& pre : asr_preroll_) {
+                    asr_utterance_.insert(asr_utterance_.end(), pre.begin(), pre.end());
+                }
+                asr_preroll_.clear();
+            }
+            asr_silence_frames_ = 0;
+            asr_utterance_.insert(asr_utterance_.end(), f32.begin(), f32.end());
+            if (asr_utterance_.size() >= kHaruSampleRate * 10) {
+                flush_asr_utterance();
+            }
+        } else if (asr_in_speech_) {
+            asr_utterance_.insert(asr_utterance_.end(), f32.begin(), f32.end());
+            if (++asr_silence_frames_ >= 5) { // ~667 ms trailing silence ends user phrase
+                flush_asr_utterance();
+            }
+        } else {
+            asr_preroll_.push_back(f32);
+            while (asr_preroll_.size() > 4) {
+                asr_preroll_.pop_front();
+            }
+        }
+    }
+
+    void flush_asr_utterance() {
+        asr_in_speech_ = false;
+        asr_silence_frames_ = 0;
+        if (asr_utterance_.size() < kHaruFrameSamples * 3) { // Ignore tiny <400ms clicks
+            asr_utterance_.clear();
+            return;
+        }
+        {
+            std::lock_guard<std::mutex> lk(asr_mutex_);
+            while (asr_queue_.size() >= 3) asr_queue_.pop_front();
+            asr_queue_.push_back(std::move(asr_utterance_));
+        }
+        asr_utterance_.clear();
+        asr_cv_.notify_one();
+    }
+
+    void asr_loop() {
+        // Wait briefly so Haru-4B finishes its Vulkan load first without I/O contention
+        for (int i = 0; i < 120 && running_.load() && state_.load() != BackendState::Ready; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        }
+        if (!running_.load()) return;
+
+        speech_load_params* params = nullptr;
+        if (api_.load_params_new(&params) != kSpeechOk) return;
+        const std::string dev = cfg_.asr_device.empty() ? "cpu" : cfg_.asr_device;
+        (void)api_.load_params_set_device(params, dev.c_str());
+        (void)api_.load_params_set_warmup(params, 0);
+
+        std::printf("[PS5Buddy][ASR] Loading companion '%s' on %s for live user transcription...\n",
+                    cfg_.asr_model_path.c_str(), dev.c_str());
+        std::fflush(stdout);
+
+        const auto t0 = std::chrono::steady_clock::now();
+        const speech_status st = api_.model_load(cfg_.asr_model_path.c_str(), params, &asr_model_);
+        api_.load_params_free(params);
+        if (st != kSpeechOk || !asr_model_) {
+            std::fprintf(stderr, "[PS5Buddy][ASR] Companion ASR load failed (%s): %s\n",
+                         api_.status_name(st), api_.last_error());
+            asr_model_ = nullptr;
+            return;
+        }
+        const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                            std::chrono::steady_clock::now() - t0).count();
+        std::printf("[PS5Buddy][ASR] Companion ASR ready on %s in %.2f s!\n",
+                    dev.c_str(), static_cast<double>(ms) / 1000.0);
+        std::fflush(stdout);
+        asr_ready_.store(true);
+
+        while (running_.load()) {
+            std::vector<float> utt;
+            {
+                std::unique_lock<std::mutex> lk(asr_mutex_);
+                asr_cv_.wait_for(lk, std::chrono::milliseconds(100), [this]() {
+                    return !running_.load() || !asr_queue_.empty();
+                });
+                if (!running_.load()) break;
+                if (asr_queue_.empty()) continue;
+                utt = std::move(asr_queue_.front());
+                asr_queue_.pop_front();
+            }
+
+            speech_request* req = nullptr;
+            if (api_.request_new(asr_model_, &req) != kSpeechOk || !req) continue;
+            if (api_.request_set_audio(req, utt.data(), utt.size(), static_cast<int>(kHaruSampleRate)) == kSpeechOk) {
+                if (!cfg_.language.empty() && cfg_.language != "auto") {
+                    (void)api_.request_set_string(req, kOptLanguage, cfg_.language.c_str());
+                }
+                if (api_.transcribe(req) == kSpeechOk) {
+                    const speech_result* res = api_.request_result(req);
+                    const char* txt = res ? api_.result_text(res) : nullptr;
+                    if (txt && *txt) {
+                        std::string clean(txt);
+                        while (!clean.empty() && (clean.front() == ' ' || clean.front() == '\n' || clean.front() == '\r')) {
+                            clean.erase(clean.begin());
+                        }
+                        while (!clean.empty() && (clean.back() == ' ' || clean.back() == '\n' || clean.back() == '\r')) {
+                            clean.pop_back();
+                        }
+                        if (!clean.empty() && on_text_out_) {
+                            on_text_out_(std::string("\x01YOU\x01") + clean);
+                        }
+                    }
+                }
+            }
+            api_.request_free(req);
+        }
+
+        asr_ready_.store(false);
+        if (asr_model_) {
+            api_.model_free(asr_model_);
+            asr_model_ = nullptr;
+        }
+    }
+
     DaemonConfig cfg_;
     SpeechApi api_;
     std::string chosen_device_ = "auto";
     speech_model* model_ = nullptr;
     speech_dialogue* dialogue_ = nullptr;
+    speech_model* asr_model_ = nullptr;
 
     AudioOutputCallback on_audio_out_;
     TextTranscriptCallback on_text_out_;
@@ -873,6 +1026,7 @@ private:
 
     std::atomic<bool> running_{false};
     std::atomic<bool> low_memory_{false};
+    std::atomic<bool> asr_ready_{false};
     std::atomic<BackendState> state_{BackendState::Disconnected};
     std::atomic<double> avg_ms_{0.0};
     float agc_gain_ = 1.0f;
@@ -882,6 +1036,16 @@ private:
     std::deque<std::vector<float>> in_queue_;
     std::vector<int16_t> pcm_out_scratch_;
     std::thread worker_;
+
+    // Companion ASR utterance capture & worker
+    std::deque<std::vector<float>> asr_preroll_;
+    std::vector<float> asr_utterance_;
+    bool asr_in_speech_ = false;
+    int asr_silence_frames_ = 0;
+    std::mutex asr_mutex_;
+    std::condition_variable asr_cv_;
+    std::deque<std::vector<float>> asr_queue_;
+    std::thread asr_worker_;
 };
 
 } // namespace

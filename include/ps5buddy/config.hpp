@@ -64,6 +64,8 @@ struct DaemonConfig {
     std::string speech_lib_path = "speech.dll"; // Loaded dynamically in --mode embedded (next to exe or PATH)
     std::string model_path = "haru-4b:q4_k";
     std::string compute_device = "auto"; // "auto", "gpu", "cpu", or device name from `speech devices` (e.g. "Vulkan0" on PS5)
+    std::string asr_model_path;          // Optional companion Qwen3-ASR GGUF for live "You:" HUD transcription in embedded mode
+    std::string asr_device = "cpu";      // Run companion ASR on CPU (0 GPU contention with Haru-4B) or Vulkan0
     std::string language = "en";         // Haru-4B declared languages: auto, de, en, es, fr, ja, ko, pt, ru, zh
     std::string bot_name = "Alex";
     std::string bot_gender = "male";     // "male" or "female"

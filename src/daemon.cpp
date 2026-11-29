@@ -253,6 +253,16 @@ void VoiceDaemon::on_backend_audio(const int16_t* pcm24k_mono, size_t sample_cou
 }
 
 void VoiceDaemon::on_backend_text(const std::string& text) {
+    // Companion ASR user utterance tagged with "\x01YOU\x01"
+    if (text.size() > 5 && text.compare(0, 5, "\x01YOU\x01") == 0) {
+        const std::string user_txt = text.substr(5);
+        std::printf("[You] %s\n", user_txt.c_str());
+        std::fflush(stdout);
+        if (hud_) {
+            hud_->append_transcript_token("You", user_txt);
+        }
+        return;
+    }
     // speech.cpp emits " " or "." on silent/pause frames; print actual spoken tokens cleanly
     if (!text.empty() && text != " " && text != ".") {
         const char* tag = (cfg_.backend_mode == BackendMode::Cascade) ? "[PS5Buddy]" : "[Haru-4B]";
